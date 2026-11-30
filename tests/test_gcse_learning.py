@@ -177,8 +177,9 @@ def set_flag(monkeypatch, enabled, internal=""):
 
 
 class OverviewDb:
-    def __init__(self, modules, rows):
-        self.queue = [SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: modules)), SimpleNamespace(all=lambda: rows)]
+    def __init__(self, modules, rows, assessments=()):
+        self.queue = [SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: modules)), SimpleNamespace(all=lambda: rows),
+                      SimpleNamespace(all=lambda: list(assessments))]
         self.commits = 0
 
     async def execute(self, *_a, **_k):
