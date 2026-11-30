@@ -1,0 +1,410 @@
+{
+  "subject": "mathematics",
+  "board": "AQA",
+  "spec_code": "8300",
+  "curriculum_reference": "DfE GCSE mathematics subject content and assessment objectives (Crown copyright 2013, Open Government Licence v3.0)",
+  "areas": [
+    {
+      "id": "number",
+      "title": "Number"
+    },
+    {
+      "id": "algebra",
+      "title": "Algebra"
+    },
+    {
+      "id": "ratio",
+      "title": "Ratio, proportion and rates of change"
+    },
+    {
+      "id": "geometry",
+      "title": "Geometry and measures"
+    },
+    {
+      "id": "probability",
+      "title": "Probability"
+    },
+    {
+      "id": "statistics",
+      "title": "Statistics"
+    }
+  ],
+  "topics": [
+    {
+      "id": "n1",
+      "order": 1,
+      "area": "number",
+      "title": "Place value, ordering and the four operations",
+      "tiers": "both",
+      "curriculum_refs": [
+        "Number 1",
+        "Number 2",
+        "Number 3"
+      ]
+    },
+    {
+      "id": "n2",
+      "order": 2,
+      "area": "number",
+      "title": "Factors, multiples, primes, HCF and LCM",
+      "tiers": "both",
+      "curriculum_refs": [
+        "Number 4",
+        "Number 5"
+      ]
+    },
+    {
+      "id": "n3",
+      "order": 3,
+      "area": "number",
+      "title": "Powers, roots and indices",
+      "tiers": "both",
+      "curriculum_refs": [
+        "Number 6",
+        "Number 7"
+      ]
+    },
+    {
+      "id": "n4",
+      "order": 4,
+      "area": "number",
+      "title": "Surds and exact calculation",
+      "tiers": "higher",
+      "curriculum_refs": [
+        "Number 8"
+      ]
+    },
+    {
+      "id": "n5",
+      "order": 5,
+      "area": "number",
+      "title": "Standard form",
+      "tiers": "both",
+      "curriculum_refs": [
+        "Number 9"
+      ]
+    },
+    {
+      "id": "n6",
+      "order": 6,
+      "area": "number",
+      "title": "Fractions, decimals and percentages",
+      "tiers": "both",
+      "curriculum_refs": [
+        "Number 10",
+        "Number 11",
+        "Number 12"
+      ]
+    },
+    {
+      "id": "n7",
+      "order": 7,
+      "area": "number",
+      "title": "Estimation, rounding and bounds",
+      "tiers": "both",
+      "curriculum_refs": [
+        "Number 13",
+        "Number 14",
+        "Number 15",
+        "Number 16"
+      ]
+    },
+    {
+      "id": "a1",
+      "order": 8,
+      "area": "algebra",
+      "title": "Algebraic notation, expressions and identities",
+      "tiers": "both",
+      "curriculum_refs": [
+        "Algebra 1",
+        "Algebra 3",
+        "Algebra 4",
+        "Algebra 6",
+        "Algebra 7"
+      ]
+    },
+    {
+      "id": "a2",
+      "order": 9,
+      "area": "algebra",
+      "title": "Substitution, formulae and changing the subject",
+      "tiers": "both",
+      "curriculum_refs": [
+        "Algebra 2",
+        "Algebra 5",
+        "Algebra 21"
+      ]
+    },
+    {
+      "id": "a3",
+      "order": 10,
+      "area": "algebra",
+      "title": "Straight-line graphs",
+      "tiers": "both",
+      "curriculum_refs": [
+        "Algebra 8",
+        "Algebra 9",
+        "Algebra 10",
+        "Algebra 12"
+      ]
+    },
+    {
+      "id": "a4",
+      "order": 11,
+      "area": "algebra",
+      "title": "Quadratic and other graphs",
+      "tiers": "both",
+      "curriculum_refs": [
+        "Algebra 11",
+        "Algebra 13",
+        "Algebra 14",
+        "Algebra 15",
+        "Algebra 16"
+      ]
+    },
+    {
+      "id": "a5",
+      "order": 12,
+      "area": "algebra",
+      "title": "Solving linear equations and inequalities",
+      "tiers": "both",
+      "curriculum_refs": [
+        "Algebra 17",
+        "Algebra 22"
+      ]
+    },
+    {
+      "id": "a6",
+      "order": 13,
+      "area": "algebra",
+      "title": "Quadratic expressions and equations",
+      "tiers": "both",
+      "curriculum_refs": [
+        "Algebra 4",
+        "Algebra 18"
+      ]
+    },
+    {
+      "id": "a7",
+      "order": 14,
+      "area": "algebra",
+      "title": "Simultaneous equations",
+      "tiers": "both",
+      "curriculum_refs": [
+        "Algebra 19"
+      ]
+    },
+    {
+      "id": "a8",
+      "order": 15,
+      "area": "algebra",
+      "title": "Sequences",
+      "tiers": "both",
+      "curriculum_refs": [
+        "Algebra 23",
+        "Algebra 24",
+        "Algebra 25"
+      ]
+    },
+    {
+      "id": "r1",
+      "order": 16,
+      "area": "ratio",
+      "title": "Ratio and proportion",
+      "tiers": "both",
+      "curriculum_refs": [
+        "Ratio 3",
+        "Ratio 4",
+        "Ratio 5",
+        "Ratio 6",
+        "Ratio 7",
+        "Ratio 8",
+        "Ratio 10",
+        "Ratio 13"
+      ]
+    },
+    {
+      "id": "r2",
+      "order": 17,
+      "area": "ratio",
+      "title": "Percentage change, growth and decay",
+      "tiers": "both",
+      "curriculum_refs": [
+        "Ratio 9",
+        "Ratio 16",
+        "Number 12"
+      ]
+    },
+    {
+      "id": "r3",
+      "order": 18,
+      "area": "ratio",
+      "title": "Units, compound measures and rates of change",
+      "tiers": "both",
+      "curriculum_refs": [
+        "Ratio 1",
+        "Ratio 11",
+        "Ratio 14",
+        "Ratio 15"
+      ]
+    },
+    {
+      "id": "r4",
+      "order": 19,
+      "area": "ratio",
+      "title": "Scale, similarity and ratios of lengths, areas and volumes",
+      "tiers": "both",
+      "curriculum_refs": [
+        "Ratio 2",
+        "Ratio 12"
+      ]
+    },
+    {
+      "id": "g1",
+      "order": 20,
+      "area": "geometry",
+      "title": "Angles, polygons and parallel lines",
+      "tiers": "both",
+      "curriculum_refs": [
+        "Geometry 3",
+        "Geometry 4",
+        "Geometry 6"
+      ]
+    },
+    {
+      "id": "g2",
+      "order": 21,
+      "area": "geometry",
+      "title": "Congruence, similarity and constructions",
+      "tiers": "both",
+      "curriculum_refs": [
+        "Geometry 2",
+        "Geometry 5",
+        "Geometry 7"
+      ]
+    },
+    {
+      "id": "g3",
+      "order": 22,
+      "area": "geometry",
+      "title": "Transformations and vectors",
+      "tiers": "both",
+      "curriculum_refs": [
+        "Geometry 8",
+        "Geometry 24",
+        "Geometry 25"
+      ]
+    },
+    {
+      "id": "g4",
+      "order": 23,
+      "area": "geometry",
+      "title": "Circle theorems and circle properties",
+      "tiers": "higher",
+      "curriculum_refs": [
+        "Geometry 9",
+        "Geometry 10"
+      ]
+    },
+    {
+      "id": "g5",
+      "order": 24,
+      "area": "geometry",
+      "title": "Perimeter, area and volume",
+      "tiers": "both",
+      "curriculum_refs": [
+        "Geometry 14",
+        "Geometry 15",
+        "Geometry 16",
+        "Geometry 17",
+        "Geometry 18",
+        "Geometry 19"
+      ]
+    },
+    {
+      "id": "g6",
+      "order": 25,
+      "area": "geometry",
+      "title": "Pythagoras' theorem and right-angled trigonometry",
+      "tiers": "both",
+      "curriculum_refs": [
+        "Geometry 20",
+        "Geometry 21"
+      ]
+    },
+    {
+      "id": "g7",
+      "order": 26,
+      "area": "geometry",
+      "title": "Sine rule, cosine rule and the area of a triangle",
+      "tiers": "higher",
+      "curriculum_refs": [
+        "Geometry 22",
+        "Geometry 23"
+      ]
+    },
+    {
+      "id": "g8",
+      "order": 27,
+      "area": "geometry",
+      "title": "3D shapes, plans and elevations",
+      "tiers": "both",
+      "curriculum_refs": [
+        "Geometry 12",
+        "Geometry 13"
+      ]
+    },
+    {
+      "id": "p2",
+      "order": 28,
+      "area": "probability",
+      "title": "Probability: combined events, tree diagrams and Venn diagrams",
+      "tiers": "both",
+      "curriculum_refs": [
+        "Probability 1",
+        "Probability 2",
+        "Probability 3",
+        "Probability 4",
+        "Probability 5",
+        "Probability 6",
+        "Probability 7",
+        "Probability 8",
+        "Probability 9"
+      ]
+    },
+    {
+      "id": "s1",
+      "order": 29,
+      "area": "statistics",
+      "title": "Data collection, sampling and charts",
+      "tiers": "both",
+      "curriculum_refs": [
+        "Statistics 1",
+        "Statistics 2",
+        "Statistics 3"
+      ]
+    },
+    {
+      "id": "s2",
+      "order": 30,
+      "area": "statistics",
+      "title": "Statistics: averages, spread and comparing distributions",
+      "tiers": "both",
+      "curriculum_refs": [
+        "Statistics 2",
+        "Statistics 4",
+        "Statistics 5"
+      ]
+    },
+    {
+      "id": "s3",
+      "order": 31,
+      "area": "statistics",
+      "title": "Scatter graphs and correlation",
+      "tiers": "both",
+      "curriculum_refs": [
+        "Statistics 6"
+      ]
+    }
+  ]
+}

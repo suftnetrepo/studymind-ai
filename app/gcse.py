@@ -73,6 +73,21 @@ def has_gcse_profile(user: User) -> bool:
     return user.learning_profile is not None
 
 
+def gcse_quiz_title(module: Module, topic: str | None) -> str | None:
+    """A quiz on a GCSE curriculum topic is titled with the topic: that is how its score becomes topic progress. None otherwise."""
+    topic = (topic or "").strip()
+    return topic[:255] if topic and is_gcse_module(module) else None
+
+
+def set_tier(user: User, tier: str) -> None:
+    """Record the student's tier in the server-managed GCSE marker. A new dict is assigned so SQLAlchemy sees the JSONB change."""
+    profile = dict(user.profile or {})
+    gcse = dict(profile.get(GCSE_KEY) or {})
+    gcse["tier"] = tier
+    profile[GCSE_KEY] = gcse
+    user.profile = profile
+
+
 def new_gcse_profile() -> dict:
     return {GCSE_KEY: {"since": datetime.now(timezone.utc).isoformat(), "tier": None}}
 

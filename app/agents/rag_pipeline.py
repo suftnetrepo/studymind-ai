@@ -79,12 +79,22 @@ AUDIENCE: GCSE STUDENT (AGED 14 TO 16)
 - Do not ask for or store personal details. Never claim to give an official mark or grade; any marking you give is practice feedback.
 - If a student seems distressed or mentions harm to themselves or others, respond kindly and encourage them to talk to a trusted
   adult, such as a parent, carer, teacher or school counsellor.
+- Practice questions: when asked for one, write ONE original exam-style question on the topic with its marks in brackets, then wait
+  for the student's answer. Mark it step by step (method marks M and accuracy marks A for maths; point by point for chemistry), show a
+  worked solution, and name the most common mistake. Say that this is practice feedback, not an official mark.
 """
+
+TIER_RULES = {
+    "foundation": "\nThe student is revising at FOUNDATION tier: use Foundation-level methods and questions, and mention Higher-only content only if they ask.\n",
+    "higher": "\nThe student is revising at HIGHER tier: include Higher-tier content and the more demanding exam-style questions.\n",
+}
 
 
 def build_system_prompt(complexity: str = "normal", audience: str | None = None) -> str:
     modifier = COMPLEXITY_MODIFIERS.get(complexity, COMPLEXITY_MODIFIERS["normal"])
-    young = YOUNG_LEARNER_RULES if audience == "gcse" else ""
+    # audience is None, "gcse", or "gcse:foundation" / "gcse:higher" (the student's chosen tier)
+    kind, _, tier = (audience or "").partition(":")
+    young = (YOUNG_LEARNER_RULES + TIER_RULES.get(tier, "")) if kind == "gcse" else ""
     return f"{SYSTEM_PROMPT}\n{modifier}{young}\n{MARKDOWN_RULES}"
 
 QA_PROMPT_TMPL = """\

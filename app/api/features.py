@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.api.modules import _get_accessible_module
+from app.gcse import gcse_quiz_title
 from app.activity.tracker import log_activity
 from app.agents.ai_features import (
     generate_flashcards, generate_quiz, generate_summary, score_quiz,
@@ -151,7 +152,10 @@ async def generate_quiz_endpoint(
     await _authorize_generation_scope(req, current_user, db)
     chunk_ranges = await _resolve_section_ranges(req, current_user, db)
 
-    title = req.title or _make_title("Quiz", req.module_id, req.week_id, req.document_id, db)
+    title = req.title
+    if not title and req.module_id and req.topic:
+        title = gcse_quiz_title(await _get_accessible_module(req.module_id, current_user, db), req.topic)
+    title = title or _make_title("Quiz", req.module_id, req.week_id, req.document_id, db)
 
     async with metered_generation(current_user.id, "quiz"):
         try:

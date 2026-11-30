@@ -129,7 +129,9 @@ async def chat(
     audience = None
     if req.module_id is not None:
         module = await _get_accessible_module(req.module_id, current_user, db)
-        audience = "gcse" if is_gcse_module(module) else None  # school-age tutoring rules for GCSE modules
+        if is_gcse_module(module):  # school-age tutoring rules for GCSE modules, tailored to the student's chosen tier
+            tier = (current_user.learning_profile or {}).get("tier")
+            audience = f"gcse:{tier}" if tier else "gcse"
 
     if req.module_id is None:
         raise HTTPException(status_code=422, detail="A module is required for grounded AI chat")
@@ -227,7 +229,9 @@ async def chat_stream(
     audience = None
     if req.module_id is not None:
         module = await _get_accessible_module(req.module_id, current_user, db)
-        audience = "gcse" if is_gcse_module(module) else None  # school-age tutoring rules for GCSE modules
+        if is_gcse_module(module):  # school-age tutoring rules for GCSE modules, tailored to the student's chosen tier
+            tier = (current_user.learning_profile or {}).get("tier")
+            audience = f"gcse:{tier}" if tier else "gcse"
 
     if req.module_id is None:
         raise HTTPException(status_code=422, detail="A module is required for grounded AI chat")

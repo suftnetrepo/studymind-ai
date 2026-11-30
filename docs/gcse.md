@@ -67,6 +67,30 @@ Rules the tooling enforces:
 - `ingest_gcse` refuses a production API (`ciquis.com`, `aismartlearner.com`) unless `--allow-production` is passed. Do that only
   with explicit approval. Never commit downloaded or authored materials to git.
 
+## The learning library and academic review
+
+The learning library (topic files, curriculum maps, practice papers) lives outside git, for example `~/dev/ciquis-gcse-materials/library`.
+
+```
+python -m scripts.gcse.library validate --library DIR          # automatic checks; exit 1 on problems
+python -m scripts.gcse.library report --library DIR            # coverage by area and topic
+python -m scripts.gcse.library review-manifest --library DIR   # REVIEW_MANIFEST.json and .csv, one row per topic
+python -m scripts.gcse.library build-manifest --library DIR --download-manifest MANIFEST   # what ingest_gcse reads
+```
+
+`validate` checks structure (every required section, matching question and answer counts, the original-material banner), the curriculum
+map, placeholder text, and that every chemical equation balances. **It is not academic approval.**
+
+A topic is approved for students only through a recorded human review in `DIR/reviews.json`:
+
+```
+{"reviews": {"mathematics/n6": {"outcome": "approved", "reviewer": "Name", "date": "2026-12-05", "notes": "", "sha256": "<checksum of the file reviewed>"}}}
+```
+
+Approval needs the reviewer's name, a date and the checksum of the file as reviewed. If the file is edited afterwards the approval is void
+(`approval_void_file_changed`) until it is reviewed again. `build-manifest` uses this effective status, and `ingest_gcse` uploads original
+material only when it is `approved`, and never with `--include-unreviewed` against production.
+
 ## Rolling back
 
 Set `GCSE_ENABLED` to `false` (or unset it) on the backend and the web app and restart. Nothing needs deleting.

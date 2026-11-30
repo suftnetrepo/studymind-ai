@@ -19,11 +19,14 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import logging
 import os
 import sys
 import uuid
 from urllib.parse import urlsplit
+
+from pathlib import Path
 
 from sqlalchemy import select
 
@@ -47,6 +50,15 @@ SUBJECTS = [
         "gcse": {"board": "AQA", "subject": "chemistry", "spec_code": "8462", "tiers": ["foundation", "higher"]},
     },
 ]
+
+
+CURRICULUM_DIR = Path(__file__).parent / "curriculum"
+
+
+def load_curriculum(subject: str) -> dict:
+    """The topic map for a subject: areas and topics (id, title, tiers, DfE statements). Structure only, no teaching content."""
+    d = json.loads((CURRICULUM_DIR / f"{subject}.json").read_text())
+    return {"areas": d["areas"], "topics": d["topics"]}
 
 
 def db_target() -> str:
@@ -98,15 +110,22 @@ async def run(apply: bool, published: bool) -> int:
                     (m for m in rows if isinstance(m.module_metadata, dict)
                      and m.module_metadata.get("gcse", {}).get("spec_code") == spec["gcse"]["spec_code"]
                      and m.module_metadata.get("gcse", {}).get("board") == spec["gcse"]["board"]), None)
+            curriculum = load_curriculum(spec["gcse"]["subject"])
             if existing:
                 print(f"- {spec['title']}: exists (id {existing.id}, published={existing.module_metadata['gcse'].get('published')})")
+                if existing.module_metadata["gcse"].get("topics") != curriculum["topics"]:
+                    print(f"    curriculum {'UPDATING' if apply else 'would be UPDATED'}: {len(curriculum['topics'])} topics")
+                    if apply:  # assign a new dict so SQLAlchemy sees the JSONB change; published and everything else is kept
+                        meta = dict(existing.module_metadata)
+                        meta["gcse"] = {**meta["gcse"], **curriculum}
+                        existing.module_metadata = meta
                 continue
             print(f"- {spec['title']}: {verb} ({'published' if published else 'unpublished'})")
             if apply:
                 module = Module(
                     id=uuid.uuid4(), owner_id=owner.id, title=spec["title"], description=spec["description"],
                     access_type="class", status="active", course_code=None,  # no code: not joinable by code, only auto-enrolled
-                    module_metadata={"emoji": spec["emoji"], "gcse": {**spec["gcse"], "published": published}},
+                    module_metadata={"emoji": spec["emoji"], "gcse": {**spec["gcse"], **curriculum, "published": published}},
                 )
                 db.add(module)
                 await db.flush()
