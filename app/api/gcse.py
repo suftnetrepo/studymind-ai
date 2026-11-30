@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.dependencies import require_auth
 from app.db.engine import get_db
-from app.db.models import Enrolment, Module, QuizAttempt, User
+from app.db.models import Assessment, Enrolment, Module, QuizAttempt, User
 from app.gcse import GCSE_KEY, gcse_open_to, has_gcse_profile, is_published_gcse_module, set_tier
 from app.gcse_progress import TIERS, build_subject, recommend
 
@@ -49,6 +49,17 @@ async def overview(db: AsyncSession = Depends(get_db), current_user: User = Depe
         )).all()
         for module_id, title, score, at in rows:
             attempts_by_module[module_id].append({"title": title, "score": score, "at": at.isoformat() if at else None})
+
+        # A completed assessment counts per topic exactly like a topic quiz: each topic's percentage is one more scored attempt.
+        done = (await db.execute(
+            select(Assessment.module_id, Assessment.result, Assessment.submitted_at)
+            .where(Assessment.user_id == current_user.id, Assessment.module_id.in_([m.id for m in modules]), Assessment.status == "completed")
+        )).all()
+        for module_id, result, at in done:
+            for t in (result or {}).get("topics", []):
+                attempts_by_module[module_id].append({"title": t["topic"], "score": t["percent"], "at": at.isoformat() if at else None})
+        for rows_ in attempts_by_module.values():
+            rows_.sort(key=lambda a: a["at"] or "", reverse=True)
 
     subjects = [build_subject(str(m.id), m.title, m.module_metadata[GCSE_KEY], attempts_by_module[m.id], tier) for m in modules]
     return {"tier": tier, "subjects": subjects, "recommendations": recommend(subjects)}
