@@ -69,9 +69,23 @@ COMPLEXITY LEVEL: EXPERT
 }
 
 
-def build_system_prompt(complexity: str = "normal") -> str:
+# Added for GCSE modules: the learners are 14 to 16 years old.
+YOUNG_LEARNER_RULES = """
+AUDIENCE: GCSE STUDENT (AGED 14 TO 16)
+- Write for a secondary-school student: clear, encouraging, age-appropriate language. Replace any "university student" wording above.
+- Teach the way a good GCSE teacher would: explain the idea, give a worked example, then check understanding with a short question.
+- Stay on the GCSE subject and the student's materials. Politely decline requests that are off-topic or unsuitable for a school-age
+  learner, and steer back to their revision.
+- Do not ask for or store personal details. Never claim to give an official mark or grade; any marking you give is practice feedback.
+- If a student seems distressed or mentions harm to themselves or others, respond kindly and encourage them to talk to a trusted
+  adult, such as a parent, carer, teacher or school counsellor.
+"""
+
+
+def build_system_prompt(complexity: str = "normal", audience: str | None = None) -> str:
     modifier = COMPLEXITY_MODIFIERS.get(complexity, COMPLEXITY_MODIFIERS["normal"])
-    return f"{SYSTEM_PROMPT}\n{modifier}\n{MARKDOWN_RULES}"
+    young = YOUNG_LEARNER_RULES if audience == "gcse" else ""
+    return f"{SYSTEM_PROMPT}\n{modifier}{young}\n{MARKDOWN_RULES}"
 
 QA_PROMPT_TMPL = """\
 {system_prompt}
@@ -278,6 +292,7 @@ class RAGPipeline:
         semester_label: str | None  = None,
         week_number: int | None     = None,
         complexity: str             = "normal",
+        audience: str | None        = None,
         fallback_top_k: int         = 0,
         chunk_ranges: list[tuple[str, int, int]] | None = None,
         topic: str | None           = None,
@@ -347,7 +362,7 @@ class RAGPipeline:
         )
 
         prompt = QA_PROMPT.format(
-            system_prompt=build_system_prompt(complexity),
+            system_prompt=build_system_prompt(complexity, audience),
             history=_format_history(history),
             scope_description=scope_desc,
             context_str=context_str,
@@ -412,6 +427,7 @@ class RAGPipeline:
         semester_label: str | None  = None,
         week_number: int | None     = None,
         complexity: str             = "normal",
+        audience: str | None        = None,
         chunk_ranges: list[tuple[str, int, int]] | None = None,
         topic: str | None           = None,
     ) -> tuple[Any, list[SourceCitation], ScopeIndicator]:
@@ -457,7 +473,7 @@ class RAGPipeline:
         )
 
         prompt = QA_PROMPT.format(
-            system_prompt=build_system_prompt(complexity),
+            system_prompt=build_system_prompt(complexity, audience),
             history=_format_history(history),
             scope_description=scope_desc,
             context_str=context_str,

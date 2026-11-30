@@ -29,6 +29,7 @@ from sqlalchemy.orm import selectinload
 
 from app.api.features import _resolve_section_ranges
 from app.api.modules import _get_accessible_module
+from app.gcse import is_gcse_module
 from app.activity.tracker import log_activity
 from app.agents.formatting import with_markdown_rules
 from app.agents.rag_pipeline import COMPLEXITY_MODIFIERS, get_pipeline
@@ -125,8 +126,10 @@ async def chat(
     QA-01: Ask a question. Returns grounded answer with citations and scope indicator.
     Supports /csc109/week3 shortcuts in the message prefix.
     """
+    audience = None
     if req.module_id is not None:
-        await _get_accessible_module(req.module_id, current_user, db)
+        module = await _get_accessible_module(req.module_id, current_user, db)
+        audience = "gcse" if is_gcse_module(module) else None  # school-age tutoring rules for GCSE modules
 
     if req.module_id is None:
         raise HTTPException(status_code=422, detail="A module is required for grounded AI chat")
@@ -168,6 +171,7 @@ async def chat(
             include_archived=req.include_archived,
             semester_label=semester_label,
             complexity=req.complexity,
+            audience=audience,
             chunk_ranges=chunk_ranges,
             topic=req.topic,
         )
@@ -220,8 +224,10 @@ async def chat_stream(
     # Re-enable after streaming reservations and disconnect compensation are tested.
     if get_settings().studymind_quota_enabled:
         raise HTTPException(status_code=503, detail="Streaming chat is temporarily unavailable; use regular chat.")
+    audience = None
     if req.module_id is not None:
-        await _get_accessible_module(req.module_id, current_user, db)
+        module = await _get_accessible_module(req.module_id, current_user, db)
+        audience = "gcse" if is_gcse_module(module) else None  # school-age tutoring rules for GCSE modules
 
     if req.module_id is None:
         raise HTTPException(status_code=422, detail="A module is required for grounded AI chat")
@@ -268,6 +274,7 @@ async def chat_stream(
                 include_archived=req.include_archived,
                 semester_label=semester_label,
                 complexity=req.complexity,
+                audience=audience,
                 chunk_ranges=chunk_ranges,
                 topic=req.topic,
             )

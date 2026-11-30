@@ -45,6 +45,7 @@ from app.db.schemas import (
     WeekCreate, WeekSchema,
 )
 from app.ingestion.ingestor import ALLOWED_EXTENSIONS, get_ingestor
+from app.gcse import assert_gcse_module_visible, gcse_open_to, not_gcse_clause
 from app.logging_config import get_logger
 from app.retrieval.typesense_client import (
     delete_document_chunks, get_typesense_client, mark_chunks_superseded,
@@ -197,6 +198,8 @@ async def list_modules(
         query = select(Module).where(
             (Module.owner_id == current_user.id) | (Module.id.in_(enrolled))
         )
+        if not gcse_open_to(current_user):
+            query = query.where(not_gcse_clause())  # GCSE modules stay hidden while GCSE is closed to this user
 
     if status:
         query = query.where(Module.status == status)
@@ -515,6 +518,7 @@ async def enrol_in_module(
 
     # Check module exists and is enrollable
     module = await _get_module_or_404(module_id, db)
+    assert_gcse_module_visible(module, current_user)
     if module.access_type == "personal" and module.owner_id != current_user.id:
         raise HTTPException(status_code=403, detail="Cannot enrol in a personal module")
     if module.status == "draft":
@@ -1321,6 +1325,7 @@ async def _get_accessible_module(
 ) -> Module:
     """Module the current user can read — owner OR enrolled student."""
     module = await _get_module_or_404(module_id, db)
+    assert_gcse_module_visible(module, user)
 
     # Owner always has access
     if module.owner_id == user.id or user.role == "admin":

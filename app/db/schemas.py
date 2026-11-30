@@ -20,6 +20,14 @@ class RegisterRequest(BaseModel):
     full_name: str = Field(..., min_length=2, max_length=255)
     role: str = Field(..., description="admin | lecturer | student | self_learner")
     institution_code: Optional[str] = Field(default=None, max_length=64)
+    learning_profile: Optional[str] = Field(default=None, description="gcse — GCSE student sign-up (role must be student)")
+
+    @field_validator("learning_profile")
+    @classmethod
+    def validate_learning_profile(cls, v: Optional[str]) -> Optional[str]:
+        if v not in (None, "gcse"):
+            raise ValueError("learning_profile must be 'gcse' or omitted")
+        return v
 
     @field_validator("role")
     @classmethod
@@ -66,6 +74,7 @@ class UserSchema(BaseModel):
     is_verified: bool
     created_at: datetime
     last_login: Optional[datetime] = None
+    learning_profile: Optional[dict] = None
 
 
 class ForgotPasswordRequest(BaseModel):

@@ -27,6 +27,9 @@ from app.auth.security import (
     verify_password,
 )
 from app.config import get_settings
+from app.gcse import (
+    ensure_gcse_enrolments, gcse_open_to, has_gcse_profile, merge_profile_update, new_gcse_profile,
+)
 from app.db.engine import get_db
 from app.db.models import RefreshToken, User, PasswordResetToken, MagicToken
 from app.db.schemas import (
@@ -52,7 +55,8 @@ router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 @router.get("/config")
 async def public_config():
-    return {"enabled_roles": get_settings().enabled_role_list}
+    s = get_settings()
+    return {"enabled_roles": s.enabled_role_list, "gcse_enabled": s.gcse_enabled}
 
 
 # ── AUTH-01: Register ──────────────────────────────────────────────────────
@@ -65,8 +69,17 @@ async def register(body: RegisterRequest, background_tasks: BackgroundTasks, db:
     if body.role == "admin":
         raise HTTPException(status_code=403, detail="Admin accounts cannot be created through registration")
 
+    # GCSE sign-up is its own gated path: student accounts carrying the GCSE learning profile. It is closed unless
+    # GCSE_ENABLED is on (or the email is on the internal allowlist), and it does not open general student sign-up.
+    is_gcse = body.learning_profile == "gcse"
+    if is_gcse:
+        if body.role != "student":
+            raise HTTPException(status_code=422, detail="GCSE accounts are student accounts")
+        if not gcse_open_to(email=body.email):
+            raise HTTPException(status_code=403, detail="GCSE sign-up isn't open yet.")
+
     # Launch gating: only the roles switched on in ENABLED_ROLES can sign up.
-    if body.role not in get_settings().enabled_role_list:
+    if not is_gcse and body.role not in get_settings().enabled_role_list:
         raise HTTPException(
             status_code=403,
             detail="Sign-up for this account type isn't open yet. Choose Self-learner to get started.",
@@ -88,12 +101,17 @@ async def register(body: RegisterRequest, background_tasks: BackgroundTasks, db:
         role=body.role,
         is_active=True,
         is_verified=False,   # email verification — Phase 2
+        profile=new_gcse_profile() if is_gcse else None,
     )
     db.add(user)
     await db.commit()
     await db.refresh(user)
 
-    log.info("user_registered", user_id=str(user.id), role=user.role)
+    log.info("user_registered", user_id=str(user.id), role=user.role, gcse=is_gcse)
+    if is_gcse:
+        # Best effort: a failure never blocks sign-up and the next login retries.
+        await ensure_gcse_enrolments(db, user)
+        await db.refresh(user)
     # Welcome message after the response is sent; a delivery problem never affects sign-up.
     background_tasks.add_task(send_welcome_email, user.email, user.full_name, user.role)
     return user
@@ -245,6 +263,10 @@ async def login(
     user.last_login = datetime.now(timezone.utc)
     await db.commit()
 
+    # Reconcile GCSE subject enrolments (idempotent, never blocks sign-in).
+    if has_gcse_profile(user):
+        await ensure_gcse_enrolments(db, user)
+
     log.info("user_login", user_id=str(user.id), role=user.role)
 
     return TokenResponse(
@@ -349,7 +371,8 @@ async def update_me(
     if body.full_name is not None:
         current_user.full_name = body.full_name
     if body.profile is not None:
-        current_user.profile = body.profile
+        # The server-managed GCSE marker can't be added or removed from here.
+        current_user.profile = merge_profile_update(current_user.profile, body.profile)
     await db.commit()
     await db.refresh(current_user)
     return current_user
@@ -410,11 +433,12 @@ async def learning_overview(
     """
     from sqlalchemy import func
     from app.db.models import Enrolment, Module
+    from app.gcse import not_gcse_clause
 
     owned_count = await db.scalar(
         select(func.count(Module.id)).where(Module.owner_id == current_user.id)
     )
-    enrolled_count = await db.scalar(
+    enrolled_query = (
         select(func.count(Enrolment.id))
         .join(Module, Module.id == Enrolment.module_id)
         .where(
@@ -423,13 +447,22 @@ async def learning_overview(
             Module.owner_id != current_user.id,
         )
     )
+    if not gcse_open_to(current_user):
+        enrolled_query = enrolled_query.where(not_gcse_clause())
+    enrolled_count = await db.scalar(enrolled_query)
+    user_out = {
+        "id": str(current_user.id),
+        "email": current_user.email,
+        "full_name": current_user.full_name,
+        "role": current_user.role,
+    }
+    # Added only for GCSE students, and only while GCSE is open to them, so every other account's payload is unchanged
+    # and a closed GCSE leaves no trace in the UI.
+    learning_profile = getattr(current_user, "learning_profile", None)
+    if learning_profile is not None and gcse_open_to(current_user):
+        user_out["learning_profile"] = learning_profile
     return {
-        "user": {
-            "id": str(current_user.id),
-            "email": current_user.email,
-            "full_name": current_user.full_name,
-            "role": current_user.role,
-        },
+        "user": user_out,
         "modules": {"owned": owned_count or 0, "enrolled": enrolled_count or 0},
     }
 
