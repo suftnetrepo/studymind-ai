@@ -15,6 +15,8 @@ Content directory layout: <subject>/**/<file> plus a manifest.json describing ev
               "tier": "both", "permission_status": "original", "licence": "original", "source_url": "", "attribution": ""}]}
 
 Safety rules:
+  * Original material is uploaded only once its review_status is "approved" (--include-unreviewed is for local/staging tests and is
+    refused for production).
   * Only files whose permission_status is original, open_licence or permission_granted are uploaded. Anything else
     (unverified, pending_written_permission, restricted, a missing entry) is skipped and reported.
   * Re-runs are safe: a file already in the module with the same checksum is skipped; a changed file is reported and only
@@ -72,7 +74,7 @@ def is_production(api_base: str) -> bool:
     return any(host == h or host.endswith("." + h) for h in PRODUCTION_HOSTS)
 
 
-def build_plan(content_dir: Path, subjects: set[str]) -> list[Item]:
+def build_plan(content_dir: Path, subjects: set[str], include_unreviewed: bool = False) -> list[Item]:
     """Validate every manifest entry. Pure and offline: used by both the dry run and --apply."""
     manifest_path = content_dir / "manifest.json"
     entries = json.loads(manifest_path.read_text())["items"]
@@ -89,6 +91,8 @@ def build_plan(content_dir: Path, subjects: set[str]) -> list[Item]:
             item.action, item.reason = "skip", f"unknown subject '{subject}'"
         elif item.permission not in ALLOWED_PERMISSIONS:
             item.action, item.reason = "skip", f"permission_status '{item.permission}' is not cleared for ingestion"
+        elif item.permission == "original" and e.get("review_status") != "approved" and not include_unreviewed:
+            item.action, item.reason = "skip", f"review_status '{e.get('review_status', 'missing')}' is not approved for students"
         elif not item.abs_path.is_file():
             item.action, item.reason = "skip", "file not found"
         elif item.abs_path.suffix.lower() not in ALLOWED_EXT:
@@ -156,7 +160,7 @@ def upload_with_retry(api, module_id: str, item: Item, attempts: int = 3, sleep=
 def run(args, api_factory=Api) -> int:
     content_dir = Path(args.content_dir).expanduser()
     subjects = set(args.subject or SUBJECT_TITLES)
-    plan = build_plan(content_dir, subjects)
+    plan = build_plan(content_dir, subjects, include_unreviewed=args.include_unreviewed)
     log_dir = Path(args.log_dir).expanduser() if args.log_dir else content_dir / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
     log_file = log_dir / f"ingest-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}.jsonl"
@@ -172,6 +176,9 @@ def run(args, api_factory=Api) -> int:
             f.write(json.dumps(row) + "\n")
         print(f"  {outcome:<18} {item.path}" + (f"  ({detail})" if detail else ""))
 
+    if args.apply and args.include_unreviewed and is_production(args.api_base):
+        print("REFUSED: --include-unreviewed is for local and staging testing only. Unreviewed material is never ingested into production.", file=sys.stderr)
+        return 3
     if args.apply and is_production(args.api_base) and not args.allow_production:
         print(f"REFUSED: {args.api_base} is production. Production ingestion needs explicit approval; "
               f"re-run with --allow-production only once it is given.", file=sys.stderr)
@@ -236,6 +243,7 @@ def main() -> int:
     ap.add_argument("--subject", action="append", choices=sorted(SUBJECT_TITLES), help="repeatable; default: all")
     ap.add_argument("--apply", action="store_true", help="upload (default is a dry run)")
     ap.add_argument("--update-changed", action="store_true", help="re-upload files whose checksum changed (new version)")
+    ap.add_argument("--include-unreviewed", action="store_true", help="local/staging only: also ingest original material that is not yet approved")
     ap.add_argument("--allow-production", action="store_true", help="only with explicit approval for production ingestion")
     ap.add_argument("--log-dir")
     return run(ap.parse_args())
