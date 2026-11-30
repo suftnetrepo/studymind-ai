@@ -294,6 +294,7 @@ async def get_module(
 
     schema          = ModuleDetailSchema.model_validate(module)
     schema.weeks    = [WeekSchema.model_validate(w) for w in module.weeks]
+    schema.system_managed = is_gcse_module(module)
     schema.document_count = (await db.execute(
         select(func.count()).select_from(ModuleDocument)
         .where(ModuleDocument.module_id == module_id, ModuleDocument.is_latest == True)

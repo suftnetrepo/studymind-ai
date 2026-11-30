@@ -324,3 +324,25 @@ async def test_the_restriction_holds_even_while_gcse_is_closed(monkeypatch):
 def test_module_schema_marks_system_managed_modules():
     from app.db.schemas import ModuleSchema
     assert ModuleSchema.model_fields["system_managed"].default is False
+
+
+@pytest.mark.asyncio
+async def test_the_module_detail_marks_gcse_modules_system_managed(monkeypatch):
+    """The module page reads the detail endpoint (not the list), so it must carry the flag that hides the Leave action."""
+    from datetime import datetime, timezone
+    from app.api import modules
+    from app.db.models import Module
+
+    def real_module(meta):
+        return Module(id=uuid4(), title="GCSE Mathematics", owner_id=uuid4(), access_type="class", status="active", course_code=None,
+                      description=None, module_metadata=meta, created_at=datetime.now(timezone.utc), updated_at=datetime.now(timezone.utc))
+
+    class Db:
+        async def execute(self, *_a, **_k):
+            return SimpleNamespace(scalar=lambda: 3)
+
+    for meta, expected in ((GCSE_META, True), (None, False), ({"emoji": "x"}, False)):
+        m = real_module(meta)
+        monkeypatch.setattr(modules, "_get_accessible_module", AsyncMock(return_value=m))
+        detail = await modules.get_module(m.id, db=Db(), current_user=student())
+        assert detail.system_managed is expected, meta
