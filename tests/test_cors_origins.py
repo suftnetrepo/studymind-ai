@@ -26,14 +26,9 @@ def test_duplicates_and_blanks_are_dropped():
 
 
 def test_the_middleware_uses_the_configured_list(monkeypatch):
-    monkeypatch.setenv("CORS_ALLOWED_ORIGINS", "http://localhost:3000")
-    from app.config import get_settings
-    get_settings.cache_clear()
-    try:
-        from app.api.main import create_app
-        app = create_app()
-        cors = next(m for m in app.user_middleware if m.cls.__name__ == "CORSMiddleware")
-        assert "http://localhost:3000" in cors.kwargs["allow_origins"] and "https://ciquis.com" in cors.kwargs["allow_origins"]
-    finally:
-        monkeypatch.delenv("CORS_ALLOWED_ORIGINS", raising=False)
-        get_settings.cache_clear()
+    # Inject settings into create_app instead of touching the cached get_settings(): clearing that cache would change global state
+    # for every test that runs after this one.
+    import app.api.main as main
+    monkeypatch.setattr(main, "get_settings", lambda: settings("http://localhost:3000"))
+    cors = next(m for m in main.create_app().user_middleware if m.cls.__name__ == "CORSMiddleware")
+    assert "http://localhost:3000" in cors.kwargs["allow_origins"] and "https://ciquis.com" in cors.kwargs["allow_origins"]
