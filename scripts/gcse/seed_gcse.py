@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import logging
 import os
 import sys
 import uuid
@@ -28,7 +29,7 @@ from sqlalchemy import select
 
 from app.auth.security import hash_password
 from app.config import get_settings
-from app.db.engine import AsyncSessionLocal
+from app.db.engine import AsyncSessionLocal, engine
 from app.db.models import Module, User
 
 # Modules are matched by (owner, board, spec_code), not by title, so renaming a title never creates a duplicate.
@@ -61,6 +62,10 @@ def password_ok(pw: str) -> bool:
 
 
 async def run(apply: bool, published: bool) -> int:
+    # The app's engine can echo SQL, parameters included. Never let that put a password hash in this script's output.
+    engine.sync_engine.echo = False
+    logging.getLogger("sqlalchemy.engine").setLevel(logging.WARNING)
+    verb = "CREATING" if apply else "would be CREATED"
     email = os.environ.get("GCSE_SYSTEM_EMAIL", "gcse@ciquis.com").strip().lower()
     print(f"Database: {db_target()}")
     print(f"Mode: {'APPLY' if apply else 'DRY RUN (nothing will be written; pass --apply)'}")
@@ -68,7 +73,7 @@ async def run(apply: bool, published: bool) -> int:
         owner = (await db.execute(select(User).where(User.email == email))).scalar_one_or_none()
         if owner is None:
             pw = os.environ.get("GCSE_SYSTEM_PASSWORD", "")
-            print(f"- system lecturer {email}: would be CREATED")
+            print(f"- system lecturer {email}: {verb}")
             if apply:
                 if not password_ok(pw):
                     print("ERROR: set GCSE_SYSTEM_PASSWORD (min 12 chars, one uppercase letter, one digit)", file=sys.stderr)
@@ -96,7 +101,7 @@ async def run(apply: bool, published: bool) -> int:
             if existing:
                 print(f"- {spec['title']}: exists (id {existing.id}, published={existing.module_metadata['gcse'].get('published')})")
                 continue
-            print(f"- {spec['title']}: would be CREATED ({'published' if published else 'unpublished'})")
+            print(f"- {spec['title']}: {verb} ({'published' if published else 'unpublished'})")
             if apply:
                 module = Module(
                     id=uuid.uuid4(), owner_id=owner.id, title=spec["title"], description=spec["description"],

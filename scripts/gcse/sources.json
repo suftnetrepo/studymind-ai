@@ -1,0 +1,51 @@
+{
+  "user_agent": "ciquis-materials-collector/0.1 (local research; respects robots.txt)",
+  "qualifications": {
+    "mathematics-8300": {"subject": "mathematics", "board": "AQA", "code": "8300", "title": "GCSE Mathematics"},
+    "chemistry-8462": {"subject": "chemistry", "board": "AQA", "code": "8462", "title": "GCSE Chemistry"}
+  },
+  "sources": [
+    {
+      "id": "dfe-gcse-mathematics-subject-content", "kind": "govuk", "qualification": "mathematics-8300",
+      "slug": "gcse-mathematics-subject-content-and-assessment-objectives", "doc_type": "curriculum_specification", "board": "DfE",
+      "permission_status": "open_licence", "licence": "Open Government Licence v3.0",
+      "attribution": "Contains public sector information licensed under the Open Government Licence v3.0 (Department for Education)."
+    },
+    {
+      "id": "dfe-gcse-single-science-subject-content", "kind": "govuk", "qualification": "chemistry-8462",
+      "slug": "gcse-single-science", "doc_type": "curriculum_specification", "board": "DfE",
+      "permission_status": "open_licence", "licence": "Open Government Licence v3.0",
+      "attribution": "Contains public sector information licensed under the Open Government Licence v3.0 (Department for Education)."
+    },
+    {
+      "id": "dfe-gcse-combined-science-subject-content", "kind": "govuk", "qualification": "chemistry-8462",
+      "slug": "gcse-combined-science", "doc_type": "curriculum_specification", "board": "DfE",
+      "permission_status": "open_licence", "licence": "Open Government Licence v3.0",
+      "attribution": "Contains public sector information licensed under the Open Government Licence v3.0 (Department for Education)."
+    },
+    {
+      "id": "oak-ks4-maths", "kind": "oak", "qualification": "mathematics-8300", "key_stage": "ks4", "oak_subject": "maths",
+      "permission_status": "open_licence", "licence": "Open Government Licence v3.0 (Oak Curriculum API)",
+      "attribution": "Contains public sector information licensed under the Open Government Licence v3.0. Source: Oak National Academy.",
+      "note": "Official Open Curriculum API only (needs OAK_API_KEY, requested by Ciquis from Oak). The Oak website is not crawled: its robots.txt signals ai-input=no. Lessons Oak flags as restricted (third-party content) are skipped."
+    },
+    {
+      "id": "oak-ks4-chemistry", "kind": "oak", "qualification": "chemistry-8462", "key_stage": "ks4", "oak_subject": "chemistry",
+      "permission_status": "open_licence", "licence": "Open Government Licence v3.0 (Oak Curriculum API)",
+      "attribution": "Contains public sector information licensed under the Open Government Licence v3.0. Source: Oak National Academy.",
+      "note": "Same as oak-ks4-maths."
+    },
+    {
+      "id": "aqa-gcse-mathematics-8300", "kind": "aqa_catalogue", "qualification": "mathematics-8300", "board": "AQA",
+      "catalogue_url": "https://www.aqa.org.uk/subjects/mathematics/gcse/mathematics-8300/assessment-resources",
+      "permission_status": "pending_written_permission", "download_allowed": false, "licence": "AQA copyright; permission not granted",
+      "note": "AQA Terms 3.1/3.3 and its Copyright and IP policy: personal non-commercial or registered-centre use only, no reproduction without written permission, no use in connection with AI tools. Catalogued only; nothing is fetched. Permission requested from copyright@aqa.org.uk."
+    },
+    {
+      "id": "aqa-gcse-chemistry-8462", "kind": "aqa_catalogue", "qualification": "chemistry-8462", "board": "AQA",
+      "catalogue_url": "https://www.aqa.org.uk/subjects/chemistry/gcse/chemistry-8462/assessment-resources",
+      "permission_status": "pending_written_permission", "download_allowed": false, "licence": "AQA copyright; permission not granted",
+      "note": "Same as aqa-gcse-mathematics-8300."
+    }
+  ]
+}
