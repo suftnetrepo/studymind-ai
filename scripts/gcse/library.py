@@ -4,6 +4,8 @@ Tools for the local GCSE learning library (kept outside git, e.g. ~/dev/ciquis-g
   report              coverage by subject and area: topics drafted/approved/planned, review status, word counts
   export-curriculum   write the structure-only curriculum maps into scripts/gcse/curriculum/ (what seed_gcse loads)
   build-manifest      write library/manifest.json (what ingest_gcse reads), with each topic's review status
+  validate            automatic content checks (sections, question and answer counts, banner, balanced equations); not academic approval
+  review-manifest     write REVIEW_MANIFEST.json/.csv: one row per topic with validation result and review status
 
 The library's curriculum maps (library/curriculum/<subject>.json) hold, per topic: id, area, title, tiers (both or higher), the DfE
 statements it covers, its file, status (planned, drafted, approved) and review status. Only topics whose review_status is
@@ -64,6 +66,8 @@ def export_curriculum(library: Path) -> int:
 def build_manifest(library: Path, download_manifest: Path | None) -> int:
     """library/manifest.json for ingest_gcse: every written topic (with its review status) plus verified open-licence official documents."""
     import shutil
+    from scripts.gcse.library_validate import effective_review, load_reviews
+    reviews = load_reviews(library)
     items = []
     for subject in ("mathematics", "chemistry"):
         d = load(library, subject)
@@ -72,7 +76,7 @@ def build_manifest(library: Path, download_manifest: Path | None) -> int:
                 continue
             items.append({"path": f"{subject}/{t['file']}", "subject": subject, "title": t["title"], "topic_id": t["id"], "type": "topic_notes",
                           "tier": "higher" if t["tiers"] == "higher" else "both", "board": "AQA-style (original)", "permission_status": "original",
-                          "licence": "Original Ciquis content", "review_status": t["review_status"], "source_url": "", "attribution": ""})
+                          "licence": "Original Ciquis content", "review_status": effective_review(library, subject, t, reviews), "source_url": "", "attribution": ""})
     if download_manifest and download_manifest.exists():
         root = download_manifest.parent.parent
         for r in json.loads(download_manifest.read_text())["items"]:
@@ -93,9 +97,36 @@ def build_manifest(library: Path, download_manifest: Path | None) -> int:
     return 0
 
 
+def validate(library: Path) -> int:
+    from scripts.gcse.library_validate import validate_library
+    r = validate_library(library)
+    print(f"Topics written: {r['written']}/{r['topics']} | files: {r['files']} | words: {r['words']:,} | "
+          f"practice questions: {r['foundation_questions']} Foundation + {r['higher_questions']} Higher = {r['foundation_questions'] + r['higher_questions']}")
+    print("No validation problems found." if not r["problems"] else f"{len(r['problems'])} problem(s):")
+    for p in r["problems"]:
+        print(f"  - {p}")
+    print("This is automatic validation only. It is not academic approval: see review-manifest.")
+    return 1 if r["problems"] else 0
+
+
+def write_review_manifest(library: Path) -> int:
+    import csv
+    from scripts.gcse.library_validate import review_manifest
+    rows = review_manifest(library)
+    (library / "REVIEW_MANIFEST.json").write_text(json.dumps({"note": "Approval needs a human reviewer recorded in reviews.json with the file's sha256. Nothing here is academically approved unless review_status is 'approved'.", "topics": rows}, indent=2))
+    with (library / "REVIEW_MANIFEST.csv").open("w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=list(rows[0]))
+        w.writeheader(); w.writerows(rows)
+    by: dict[str, int] = {}
+    for r in rows:
+        by[r["review_status"]] = by.get(r["review_status"], 0) + 1
+    print(f"wrote REVIEW_MANIFEST.json and .csv: {len(rows)} topics; " + ", ".join(f"{k}={v}" for k, v in sorted(by.items())))
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("command", choices=["report", "export-curriculum", "build-manifest"])
+    ap.add_argument("command", choices=["report", "export-curriculum", "build-manifest", "validate", "review-manifest"])
     ap.add_argument("--library", required=True)
     ap.add_argument("--download-manifest", help="for build-manifest: manifests/manifest.json written by download_open_resources")
     a = ap.parse_args()
@@ -104,6 +135,10 @@ def main() -> int:
         return report(lib)
     if a.command == "export-curriculum":
         return export_curriculum(lib)
+    if a.command == "validate":
+        return validate(lib)
+    if a.command == "review-manifest":
+        return write_review_manifest(lib)
     return build_manifest(lib, Path(a.download_manifest).expanduser() if a.download_manifest else None)
 
 
