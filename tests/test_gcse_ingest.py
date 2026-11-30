@@ -18,12 +18,12 @@ def make_dir(tmp_path: Path, entries: list[dict], files: dict[str, bytes]) -> Pa
 
 
 def entry(path, subject="mathematics", permission="original", **kw):
-    return {"path": path, "subject": subject, "permission_status": permission, **kw}
+    return {"path": path, "subject": subject, "permission_status": permission, "review_status": "approved", **kw}
 
 
 def args(tmp_path, **kw):
     base = dict(content_dir=str(tmp_path), api_base="http://127.0.0.1:8000", subject=None, apply=False,
-                update_changed=False, allow_production=False, log_dir=str(tmp_path / "logs"))
+                update_changed=False, allow_production=False, include_unreviewed=False, log_dir=str(tmp_path / "logs"))
     base.update(kw)
     return Namespace(**base)
 
@@ -197,3 +197,41 @@ def test_client_errors_are_not_retried():
     item = ing.Item(path="p", subject="mathematics", abs_path=Path("a.md"))
     assert ing.upload_with_retry(FakeApi("x"), "m1", item, sleep=lambda s: None)["status"] == "failed"
     assert len(FakeApi.uploads) == 1
+
+
+# ── Review gate: unreviewed original material never reaches students ─────────
+
+@pytest.mark.parametrize("status", ["pending_teacher_review", "not_started", "draft", "rejected", None])
+def test_unreviewed_original_material_is_not_planned(tmp_path, status):
+    e = entry("mathematics/a.md")
+    if status is None:
+        e.pop("review_status")
+    else:
+        e["review_status"] = status
+    d = make_dir(tmp_path, [e], {"mathematics/a.md": b"x"})
+    item = ing.build_plan(d, {"mathematics"})[0]
+    assert item.action == "skip" and "not approved" in item.reason
+
+
+def test_approved_original_material_is_planned(tmp_path):
+    d = make_dir(tmp_path, [entry("mathematics/a.md")], {"mathematics/a.md": b"x"})
+    assert ing.build_plan(d, {"mathematics"})[0].action == "upload"
+
+
+def test_official_open_licence_documents_do_not_need_teacher_review(tmp_path):
+    d = make_dir(tmp_path, [entry("mathematics/spec.pdf", permission="open_licence", review_status="official_source")], {"mathematics/spec.pdf": b"%PDF x"})
+    assert ing.build_plan(d, {"mathematics"})[0].action == "upload"
+
+
+def test_include_unreviewed_is_for_local_testing_only(tmp_path):
+    d = make_dir(tmp_path, [entry("mathematics/a.md", review_status="pending_teacher_review")], {"mathematics/a.md": b"x"})
+    assert ing.build_plan(d, {"mathematics"}, include_unreviewed=True)[0].action == "upload"
+    # the local API accepts it...
+    assert ing.run(args(d, apply=True, include_unreviewed=True), api_factory=FakeApi) == 0
+    assert FakeApi.uploads == [("m1", "a.md")]
+
+
+def test_include_unreviewed_is_refused_for_production_even_with_the_production_flag(tmp_path):
+    d = make_dir(tmp_path, [entry("mathematics/a.md", review_status="pending_teacher_review")], {"mathematics/a.md": b"x"})
+    code = ing.run(args(d, apply=True, include_unreviewed=True, allow_production=True, api_base="https://api.aismartlearner.com"), api_factory=FakeApi)
+    assert code == 3 and FakeApi.uploads == []

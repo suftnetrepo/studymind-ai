@@ -1,0 +1,285 @@
+{
+  "subject": "chemistry",
+  "board": "AQA",
+  "spec_code": "8462",
+  "curriculum_reference": "DfE GCSE subject content for biology, chemistry and physics (Crown copyright 2015, Open Government Licence v3.0)",
+  "areas": [
+    {
+      "id": "atomic",
+      "title": "Atomic structure and the periodic table"
+    },
+    {
+      "id": "bonding",
+      "title": "Structure, bonding and the properties of matter"
+    },
+    {
+      "id": "quantitative",
+      "title": "Quantitative chemistry"
+    },
+    {
+      "id": "changes",
+      "title": "Chemical changes"
+    },
+    {
+      "id": "energy",
+      "title": "Energy changes in chemistry"
+    },
+    {
+      "id": "rates",
+      "title": "The rate and extent of chemical change"
+    },
+    {
+      "id": "organic",
+      "title": "Organic chemistry"
+    },
+    {
+      "id": "analysis",
+      "title": "Chemical analysis"
+    },
+    {
+      "id": "atmosphere",
+      "title": "Earth and atmospheric science"
+    },
+    {
+      "id": "resources",
+      "title": "Chemical and allied industries and using resources"
+    }
+  ],
+  "topics": [
+    {
+      "id": "c1a",
+      "order": 1,
+      "area": "atomic",
+      "title": "Atomic structure, isotopes and electron arrangements",
+      "tiers": "both",
+      "curriculum_refs": [
+        "Chemistry: Atomic structure and the Periodic Table"
+      ]
+    },
+    {
+      "id": "c1b",
+      "order": 2,
+      "area": "atomic",
+      "title": "The periodic table: groups 0, 1, 7 and transition metals",
+      "tiers": "both",
+      "curriculum_refs": [
+        "Chemistry: Atomic structure and the Periodic Table"
+      ]
+    },
+    {
+      "id": "c1c",
+      "order": 3,
+      "area": "atomic",
+      "title": "Elements, compounds, mixtures and separation techniques",
+      "tiers": "both",
+      "curriculum_refs": [
+        "Chemistry: Atomic structure and the Periodic Table",
+        "Chemistry: Chemical analysis (Assessing purity and separating mixtures)"
+      ]
+    },
+    {
+      "id": "c2a",
+      "order": 4,
+      "area": "bonding",
+      "title": "Ionic and covalent bonding",
+      "tiers": "both",
+      "curriculum_refs": [
+        "Chemistry: Structure, bonding and the properties of matter"
+      ]
+    },
+    {
+      "id": "c2b",
+      "order": 5,
+      "area": "bonding",
+      "title": "Giant covalent structures, metals, polymers and nanoscience",
+      "tiers": "both",
+      "curriculum_refs": [
+        "Chemistry: Structure, bonding and the properties of matter (Structure and bonding of carbon)"
+      ]
+    },
+    {
+      "id": "c2c",
+      "order": 6,
+      "area": "bonding",
+      "title": "States of matter and changes of state",
+      "tiers": "both",
+      "curriculum_refs": [
+        "Chemistry: Structure, bonding and the properties of matter"
+      ]
+    },
+    {
+      "id": "c3",
+      "order": 7,
+      "area": "quantitative",
+      "title": "Quantitative chemistry: moles, reacting masses, concentration and yield",
+      "tiers": "both",
+      "curriculum_refs": [
+        "Chemistry: Chemical changes (Chemical symbols, formulae and equations)",
+        "Chemistry: Chemical analysis (Use the mole in relation to volumes of gases; concentrations of solutions)"
+      ]
+    },
+    {
+      "id": "c3b",
+      "order": 8,
+      "area": "quantitative",
+      "title": "Conservation of mass, balancing equations and chemical formulae",
+      "tiers": "both",
+      "curriculum_refs": [
+        "Chemistry: Chemical changes (Chemical symbols, formulae and equations)"
+      ]
+    },
+    {
+      "id": "c4a",
+      "order": 9,
+      "area": "changes",
+      "title": "The reactivity series, displacement and extracting metals",
+      "tiers": "both",
+      "curriculum_refs": [
+        "Chemistry: Chemical changes"
+      ]
+    },
+    {
+      "id": "c4b",
+      "order": 10,
+      "area": "changes",
+      "title": "Acids, bases, neutralisation and making salts",
+      "tiers": "both",
+      "curriculum_refs": [
+        "Chemistry: Chemical changes (Chemistry of acids)"
+      ]
+    },
+    {
+      "id": "c4c",
+      "order": 11,
+      "area": "changes",
+      "title": "Electrolysis",
+      "tiers": "both",
+      "curriculum_refs": [
+        "Chemistry: Chemical changes"
+      ]
+    },
+    {
+      "id": "c4d",
+      "order": 12,
+      "area": "changes",
+      "title": "Titrations, strong and weak acids",
+      "tiers": "higher",
+      "curriculum_refs": [
+        "Chemistry: Chemical changes (Chemistry of acids)",
+        "Chemistry: Chemical analysis"
+      ]
+    },
+    {
+      "id": "c5",
+      "order": 13,
+      "area": "energy",
+      "title": "Energy changes in chemistry",
+      "tiers": "both",
+      "curriculum_refs": [
+        "Chemistry: Energy changes in chemistry"
+      ]
+    },
+    {
+      "id": "c6",
+      "order": 14,
+      "area": "rates",
+      "title": "Rates of reaction and reversible reactions",
+      "tiers": "both",
+      "curriculum_refs": [
+        "Chemistry: The rate and extent of chemical change"
+      ]
+    },
+    {
+      "id": "c7a",
+      "order": 15,
+      "area": "organic",
+      "title": "Crude oil, hydrocarbons, fractional distillation and cracking",
+      "tiers": "both",
+      "curriculum_refs": [
+        "Chemistry: Organic chemistry",
+        "Chemistry: Chemical and allied industries (Fractional distillation of crude oil and cracking)"
+      ]
+    },
+    {
+      "id": "c7b",
+      "order": 16,
+      "area": "organic",
+      "title": "Alkanes, alkenes, alcohols and carboxylic acids",
+      "tiers": "both",
+      "curriculum_refs": [
+        "Chemistry: Organic chemistry (Simple reactions of alkanes, alkenes and alcohols)"
+      ]
+    },
+    {
+      "id": "c7c",
+      "order": 17,
+      "area": "organic",
+      "title": "Polymers",
+      "tiers": "both",
+      "curriculum_refs": [
+        "Chemistry: Organic chemistry (Synthetic and naturally occurring polymers, including DNA)"
+      ]
+    },
+    {
+      "id": "c8a",
+      "order": 18,
+      "area": "analysis",
+      "title": "Purity, chromatography and formulations",
+      "tiers": "both",
+      "curriculum_refs": [
+        "Chemistry: Chemical analysis (Assessing purity and separating mixtures)"
+      ]
+    },
+    {
+      "id": "c8b",
+      "order": 19,
+      "area": "analysis",
+      "title": "Tests for gases and ions",
+      "tiers": "both",
+      "curriculum_refs": [
+        "Chemistry: Chemical analysis (Identification of ions by chemical and spectroscopic means)",
+        "Chemistry: Chemical changes (Identification of common gases)"
+      ]
+    },
+    {
+      "id": "c9a",
+      "order": 20,
+      "area": "atmosphere",
+      "title": "The atmosphere and greenhouse gases",
+      "tiers": "both",
+      "curriculum_refs": [
+        "Chemistry: Earth and atmospheric science"
+      ]
+    },
+    {
+      "id": "c9b",
+      "order": 21,
+      "area": "atmosphere",
+      "title": "Climate change and atmospheric pollutants",
+      "tiers": "both",
+      "curriculum_refs": [
+        "Chemistry: Earth and atmospheric science (Common atmospheric pollutants and their sources)"
+      ]
+    },
+    {
+      "id": "c10a",
+      "order": 22,
+      "area": "resources",
+      "title": "Water, life cycle assessment and recycling",
+      "tiers": "both",
+      "curriculum_refs": [
+        "Chemistry: Chemical and allied industries (Life cycle assessment and recycling)"
+      ]
+    },
+    {
+      "id": "c10b",
+      "order": 23,
+      "area": "resources",
+      "title": "Materials, corrosion, fertilisers and the Haber process",
+      "tiers": "both",
+      "curriculum_refs": [
+        "Chemistry: Chemical and allied industries (Using materials)"
+      ]
+    }
+  ]
+}
