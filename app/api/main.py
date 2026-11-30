@@ -13,6 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.agents.llm_factory import configure_llama_settings
+from app.config import get_settings
 from app.api.auth import router as auth_router
 from app.api.entitlements import router as entitlements_router
 from app.api.billing import router as billing_router
@@ -85,7 +86,7 @@ def create_app() -> FastAPI:
 
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["https://learnify-lfhf.onrender.com", "https://studymind-web.onrender.com", "https://dashboard.aismartlearner.com", "https://ciquis.com", "https://www.ciquis.com"],
+        allow_origins=get_settings().cors_origin_list,
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
