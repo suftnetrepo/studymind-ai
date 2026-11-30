@@ -47,11 +47,21 @@ Question types:
   "mark_scheme" lists explicit marking points that sum to 4 marks.
 
 For every question also give a short "explanation" of why the answer is right, and for calculations or reasoning questions a
-step-by-step "worked_solution". Write maths and science with LaTeX ($...$) and chemical equations with \\ce{{...}}.
+step-by-step "worked_solution".
+
+Maths formatting (applies to every field: question, options, answer, marking points, explanation, worked solution):
+- Write every symbolic mathematical expression, equation or formula in LaTeX, using $...$ for inline maths and $$...$$ for display maths.
+  Write $\\frac{{a}}{{b}}$, never a bare \\frac{{a}}{{b}}. This includes maths inside a sentence or a marking point: put each symbol, fraction
+  or calculation that uses a backslash command (\\frac, \\times, \\sqrt, \\div) inside its own $...$, even in the middle of a line of words. Plain arithmetic such as "25 - 12 = 13" may stay as ordinary text.
+- Write chemical equations and formulae with \\ce{{...}} inside $...$, for example $\\ce{{2H2 + O2 -> 2H2O}}$.
+- Check your LaTeX before you output it. Every \\frac must have exactly two brace groups, {{numerator}}{{denominator}}; every \\sqrt exactly one;
+  every {{ has a matching }}; and there must be no stray extra {{...}} groups, for example never \\frac{{200 + 880}}{{1080}}{{100}}.
+- Check the arithmetic: the worked solution must end at the same value as "correct_answer" and agree with the marking points.
 Every question must be answerable from the content and have an unambiguous answer.
 
 Return ONLY a JSON array of {n} objects:
-[{{"question": "...", "options": [{{"id": "a", "text": "..."}}], "correct_answer": "...", "mark_scheme": [{{"point": "...", "marks": 1}}], "explanation": "...", "worked_solution": "..."}}]
+[{{"question": "...", "options": [{{"id": "a", "text": "..."}}], "correct_answer": "...", "mark_scheme": [{{"point": "Divides: $\\\\frac{{24}}{{8}}$", "marks": 1}}], "explanation": "...", "worked_solution": "Add: $9 + 15 = 24$, then $$\\\\frac{{24}}{{8}} = 3$$"}}]
+(In JSON a LaTeX backslash is written as two backslashes, as in the example above. Even a single \\times or \\frac in a sentence is wrapped in $...$.)
 ("options" only for mcq; "mark_scheme" only for short_answer and exam_style.)
 
 Study content:
