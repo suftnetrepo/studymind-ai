@@ -47,7 +47,29 @@ Question types:
   "mark_scheme" lists explicit marking points that sum to 4 marks.
 
 For every question also give a short "explanation" of why the answer is right, and for calculations or reasoning questions a
-step-by-step "worked_solution".
+"worked_solution" for calculations and reasoning questions, written as numbered steps in exactly this format, one blank line between steps:
+
+**Step 1: <short title>**
+<one sentence saying what this step does>
+$$<the formula or working for this step, if there is one>$$
+
+**Step 2: <short title>**
+...
+
+Example worked_solution for a different question, "What is the mean of 4, 9 and 14?":
+**Step 1: Use the formula for the mean**
+The mean is the total divided by how many values there are.
+$$\\text{{mean}} = \\frac{{\\text{{total}}}}{{\\text{{number of values}}}}$$
+
+**Step 2: Substitute the values**
+The total is $4 + 9 + 14 = 27$ and there are 3 values.
+$$\\text{{mean}} = \\frac{{27}}{{3}}$$
+
+**Step 3: Calculate**
+$$\\text{{mean}} = \\frac{{27}}{{3}} = 9$$
+
+Use as many steps as the question needs (two to four is typical). A one-step answer is a single "**Step 1: Calculate**". Every step has a title
+in the form "**Step N: title**", and the last step ends at the same value as "correct_answer". Inside the JSON string, new lines are written as \\n.
 
 Maths formatting (applies to every field: question, options, answer, marking points, explanation, worked solution):
 - Write every symbolic mathematical expression, equation or formula in LaTeX, using $...$ for inline maths and $$...$$ for display maths.
@@ -60,7 +82,7 @@ Maths formatting (applies to every field: question, options, answer, marking poi
 Every question must be answerable from the content and have an unambiguous answer.
 
 Return ONLY a JSON array of {n} objects:
-[{{"question": "...", "options": [{{"id": "a", "text": "..."}}], "correct_answer": "...", "mark_scheme": [{{"point": "Divides: $\\\\frac{{24}}{{8}}$", "marks": 1}}], "explanation": "...", "worked_solution": "Add: $9 + 15 = 24$, then $$\\\\frac{{24}}{{8}} = 3$$"}}]
+[{{"question": "...", "options": [{{"id": "a", "text": "..."}}], "correct_answer": "...", "mark_scheme": [{{"point": "Divides: $\\\\frac{{24}}{{8}}$", "marks": 1}}], "explanation": "...", "worked_solution": "**Step 1: Divide**\\nShare 24 equally between 8.\\n$$\\\\frac{{24}}{{8}} = 3$$"}}]
 (In JSON a LaTeX backslash is written as two backslashes, as in the example above. Even a single \\times or \\frac in a sentence is wrapped in $...$.)
 ("options" only for mcq; "mark_scheme" only for short_answer and exam_style.)
 
