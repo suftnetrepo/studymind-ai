@@ -269,3 +269,58 @@ async def test_enrolment_failure_never_raises_and_rolls_back(monkeypatch):
     db.execute = AsyncMock(side_effect=RuntimeError("db down"))
     assert await gcse.ensure_gcse_enrolments(db, student(profile={"gcse": {}})) == 0
     assert db.rollbacks == 1
+
+
+# ── System-managed modules cannot be left ───────────────────────────────────
+
+class LeaveDb:
+    def __init__(self):
+        self.enrolment = SimpleNamespace(id=uuid4())
+        self.deleted, self.commits = [], 0
+
+    async def execute(self, *_a, **_k):
+        return SimpleNamespace(scalar_one_or_none=lambda: self.enrolment)
+
+    async def delete(self, obj):
+        self.deleted.append(obj)
+
+    async def commit(self):
+        self.commits += 1
+
+
+@pytest.mark.asyncio
+async def test_a_student_cannot_leave_a_gcse_module(monkeypatch):
+    from app.api import modules
+    m = module(GCSE_META)
+    monkeypatch.setattr(modules, "_get_module_or_404", AsyncMock(return_value=m))
+    db = LeaveDb()
+    with pytest.raises(HTTPException) as exc:
+        await modules.leave_module(m.id, db=db, current_user=student())
+    assert exc.value.status_code == 403 and "can't be left" in exc.value.detail
+    assert db.deleted == [] and db.commits == 0  # nothing was removed
+
+
+@pytest.mark.asyncio
+async def test_leaving_an_ordinary_module_still_works(monkeypatch):
+    from app.api import modules
+    m = module(None)
+    monkeypatch.setattr(modules, "_get_module_or_404", AsyncMock(return_value=m))
+    db = LeaveDb()
+    await modules.leave_module(m.id, db=db, current_user=student())
+    assert db.deleted == [db.enrolment] and db.commits == 1
+
+
+@pytest.mark.asyncio
+async def test_the_restriction_holds_even_while_gcse_is_closed(monkeypatch):
+    from app.api import modules
+    set_flag(monkeypatch, False)
+    m = module(GCSE_META)
+    monkeypatch.setattr(modules, "_get_module_or_404", AsyncMock(return_value=m))
+    with pytest.raises(HTTPException) as exc:
+        await modules.leave_module(m.id, db=LeaveDb(), current_user=student())
+    assert exc.value.status_code == 403
+
+
+def test_module_schema_marks_system_managed_modules():
+    from app.db.schemas import ModuleSchema
+    assert ModuleSchema.model_fields["system_managed"].default is False

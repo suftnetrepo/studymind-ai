@@ -443,6 +443,7 @@ class ModuleSchema(BaseModel):
     student_count: int = 0
     progress: int = Field(default=0, ge=0, le=100)
     emoji: Optional[str] = None
+    system_managed: bool = False   # Ciquis-managed module (the GCSE subjects): students cannot leave it
     enrolled_at: Optional[datetime] = None   # the caller's own enrolment date (list endpoint only; None for modules they own)
 
 

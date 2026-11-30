@@ -45,7 +45,7 @@ from app.db.schemas import (
     WeekCreate, WeekSchema,
 )
 from app.ingestion.ingestor import ALLOWED_EXTENSIONS, get_ingestor
-from app.gcse import assert_gcse_module_visible, gcse_open_to, not_gcse_clause
+from app.gcse import assert_gcse_module_visible, gcse_open_to, is_gcse_module, not_gcse_clause
 from app.logging_config import get_logger
 from app.retrieval.typesense_client import (
     delete_document_chunks, get_typesense_client, mark_chunks_superseded,
@@ -175,6 +175,7 @@ async def create_module(
     schema.document_count = 0
     schema.student_count  = 0
     schema.emoji          = (module.module_metadata or {}).get("emoji")
+    schema.system_managed = is_gcse_module(module)
     log.info("module_created", module_id=str(module.id), course_code=module.course_code)
     return schema
 
@@ -237,6 +238,7 @@ async def list_modules(
         s.document_count = doc_count
         s.student_count  = student_count
         s.emoji          = (m.module_metadata or {}).get("emoji")
+        s.system_managed = is_gcse_module(m)
         if m.owner_id != current_user.id:
             s.enrolled_at = my_enrolled_at.get(m.id)
         if m.owner_id != current_user.id and my_enrolment.get(m.id) == "archived":
@@ -738,6 +740,9 @@ async def leave_module(
     )).scalar_one_or_none()
     if not enrolment:
         raise HTTPException(status_code=404, detail="Not enrolled in this module")
+    # System-managed modules (the GCSE subjects) are enrolled automatically and cannot be left.
+    if is_gcse_module(await _get_module_or_404(module_id, db)):
+        raise HTTPException(status_code=403, detail="GCSE subjects are managed by Ciquis and can't be left")
     await db.delete(enrolment)
     await db.commit()
     log.info("student_left_module", student_id=str(current_user.id), module_id=str(module_id))
