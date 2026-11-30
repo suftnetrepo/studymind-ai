@@ -17,6 +17,7 @@ from llama_index.core.schema import Document as LIDocument
 from app.agents.llm_factory import get_embed_model
 from app.config import get_settings
 from app.logging_config import get_logger
+from app.ai_errors import AI_UNAVAILABLE, INDEX_UNAVAILABLE_MESSAGE, is_provider_error
 from app.retrieval.typesense_client import get_typesense_client, upsert_chunks
 
 log = get_logger(__name__)
@@ -202,10 +203,12 @@ class DocumentIngestor:
                 error_type=type(exc).__name__,
                 error=str(exc),
             )
+            unavailable = is_provider_error(exc)   # the real error stays in the log above; students get a plain message
             return {
                 "status":      "failed",
                 "chunk_count": 0,
-                "error":       str(exc) or "Document indexing failed. Please try again or contact support.",
+                "error_code":  AI_UNAVAILABLE if unavailable else None,
+                "error":       INDEX_UNAVAILABLE_MESSAGE if unavailable else (str(exc) or "Document indexing failed. Please try again or contact support."),
                 "chunks":      [],
                 "indexed_at":  None,
                 "sections":    [],
