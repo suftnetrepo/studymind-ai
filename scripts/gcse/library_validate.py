@@ -172,7 +172,34 @@ def validate_library(library: Path) -> dict:
         out["files"] += len(mapped)
         for f in sorted({p.name for p in (library / subject).glob("*.md")} - mapped):
             out["problems"].append(f"{subject}/{f}: file is not in the curriculum map")
+    out["papers"] = 0
+    for paper, scheme in practice_pairs(library):
+        out["papers"] += 1
+        out["problems"] += [f"practice/{paper.stem}: {p}" for p in validate_practice(paper, scheme)]
     return out
+
+
+def practice_pairs(library: Path) -> list[tuple[Path, Path]]:
+    """(paper, mark scheme) for every practice paper in library/practice. A paper without a scheme is returned with a missing scheme path."""
+    d = library / "practice"
+    if not d.is_dir():
+        return []
+    return [(p, p.with_name(p.stem + "-mark-scheme.md")) for p in sorted(d.glob("*.md")) if not p.stem.endswith("-mark-scheme") and p.stem.upper() != p.stem]
+
+
+def validate_practice(paper: Path, scheme: Path) -> list[str]:
+    if not scheme.is_file():
+        return ["has no mark scheme"]
+    ptext, stext = paper.read_text(), scheme.read_text()
+    problems = validate_paper(ptext, stext)
+    for name, t in (("paper", ptext), ("mark scheme", stext)):
+        if "not** an official AQA past paper" not in t:
+            problems.append(f"the {name} does not say it is original Ciquis material and not an official AQA paper")
+        if "Review status: DRAFT" not in t:
+            problems.append(f"the {name} has no draft banner")
+        if re.search(r"\bTODO\b|\bTBD\b|lorem ipsum", t, re.I):
+            problems.append(f"the {name} has placeholder text")
+    return problems
 
 
 def review_manifest(library: Path) -> list[dict]:
@@ -193,4 +220,69 @@ def review_manifest(library: Path) -> list[dict]:
                 r = reviews.get(f"{subject}/{t['id']}", {})
                 row.update(reviewer=r.get("reviewer", ""), review_date=r.get("date", ""), review_notes=r.get("notes", ""))
             rows.append(row)
+    return rows + _practice_rows(library, reviews)
+
+
+def _practice_rows(library: Path, reviews: dict) -> list[dict]:
+    rows = []
+    for paper, scheme in practice_pairs(library):
+        problems = validate_practice(paper, scheme)
+        key = f"practice/{paper.stem}"
+        digest = sha256_text(paper) if paper.is_file() else ""
+        # approval of a paper covers the paper and its scheme: the recorded checksum must match both files
+        both = hashlib.sha256((digest + (sha256_text(scheme) if scheme.is_file() else "")).encode()).hexdigest()
+        r = reviews.get(key, {})
+        status = "pending_teacher_review"
+        if r.get("outcome") == "changes_requested":
+            status = "changes_requested"
+        elif r.get("outcome") == "approved" and (r.get("reviewer") or "").strip() and (r.get("date") or "").strip():
+            status = "approved" if r.get("sha256") == both else "approval_void_file_changed"
+        marks = paper_marks(paper.read_text())
+        rows.append({"subject": "practice", "topic_id": paper.stem, "title": paper.read_text().splitlines()[0].lstrip("# ").strip(), "tiers": "", "curriculum_refs": "",
+                     "file": f"practice/{paper.name}", "words": len(paper.read_text().split()), "foundation_questions": 0, "higher_questions": 0,
+                     "sha256": both, "automatic_validation": "passed" if not problems else "problems: " + "; ".join(problems),
+                     "review_status": status, "reviewer": r.get("reviewer", ""), "review_date": r.get("date", ""),
+                     "review_notes": f"{sum(marks.values())} marks in {len(marks)} parts. " + r.get("notes", "")})
     return rows
+
+
+# ── practice papers ─────────────────────────────────────────────────────────
+# A paper lists parts as "(a) [2 marks] ..." under "## Question N". Its mark scheme has the same questions and parts, and each part's
+# method (M), accuracy (A) and independent (B) marks, written like "M1 A1" or "B2", must add up to the marks printed on the paper.
+
+_PART = re.compile(r"^\((?P<label>[a-z])\) \[(?P<marks>\d+) marks?\]", re.M)
+_SCHEME_MARK = re.compile(r"\b[MAB](\d)\b")
+
+
+def _questions(text: str) -> dict[str, str]:
+    parts = re.split(r"^## (Question \d+)\s*$", text, flags=re.M)
+    return {parts[i]: parts[i + 1] for i in range(1, len(parts) - 1, 2)}
+
+
+def paper_marks(paper: str) -> dict[str, int]:
+    """{"Question 3(a)": 2, ...} from a paper's text."""
+    return {f"{q}({m['label']})": int(m["marks"]) for q, body in _questions(paper).items() for m in _PART.finditer(body)}
+
+
+def scheme_marks(scheme: str) -> dict[str, int]:
+    out = {}
+    for q, body in _questions(scheme).items():
+        chunks = re.split(r"^\(([a-z])\) ", body, flags=re.M)
+        for i in range(1, len(chunks) - 1, 2):
+            out[f"{q}({chunks[i]})"] = sum(int(n) for n in _SCHEME_MARK.findall(chunks[i + 1]))
+    return out
+
+
+def validate_paper(paper: str, scheme: str) -> list[str]:
+    """Problems: parts missing from either side, marks that disagree, no parts at all. [] means the scheme accounts for every printed mark."""
+    p, s = paper_marks(paper), scheme_marks(scheme)
+    problems = []
+    if not p:
+        return ["the paper has no marked parts"]
+    for k in p:
+        if k not in s:
+            problems.append(f"{k} is on the paper but not in the mark scheme")
+        elif s[k] != p[k]:
+            problems.append(f"{k} is worth {p[k]} on the paper but the scheme gives {s[k]}")
+    problems += [f"{k} is in the mark scheme but not on the paper" for k in s if k not in p]
+    return problems

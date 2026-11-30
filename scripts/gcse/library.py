@@ -100,6 +100,7 @@ def build_manifest(library: Path, download_manifest: Path | None) -> int:
 def validate(library: Path) -> int:
     from scripts.gcse.library_validate import validate_library
     r = validate_library(library)
+    print(f"Practice papers checked: {r.get('papers', 0)} (every printed mark is accounted for in its mark scheme)")
     print(f"Topics written: {r['written']}/{r['topics']} | files: {r['files']} | words: {r['words']:,} | "
           f"practice questions: {r['foundation_questions']} Foundation + {r['higher_questions']} Higher = {r['foundation_questions'] + r['higher_questions']}")
     print("No validation problems found." if not r["problems"] else f"{len(r['problems'])} problem(s):")

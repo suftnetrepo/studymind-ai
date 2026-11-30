@@ -194,3 +194,93 @@ def test_the_ingest_manifest_uses_the_effective_status_not_the_map(tmp_path, mon
     review(tmp_path)
     L.build_manifest(tmp_path, None)
     assert json.loads((tmp_path / "manifest.json").read_text())["items"][0]["review_status"] == "approved"
+
+
+# ── Practice papers: the scheme must account for every printed mark ─────────
+
+PAPER = """# Paper
+
+## Question 1
+(a) [2 marks] Work out 3 + 4.
+(b) [3 marks] Work out 6 x 7.
+
+## Question 2
+(a) [1 mark] Say hello.
+"""
+SCHEME = """# Scheme
+
+## Question 1
+(a) M1 add. A1 7.
+(b) M1 multiply. M1 correct place value. A1 42.
+
+## Question 2
+(a) B1 hello.
+"""
+
+
+def test_a_scheme_that_matches_the_paper_passes():
+    assert v.validate_paper(PAPER, SCHEME) == []
+    assert v.paper_marks(PAPER) == {"Question 1(a)": 2, "Question 1(b)": 3, "Question 2(a)": 1}
+    assert v.scheme_marks(SCHEME) == {"Question 1(a)": 2, "Question 1(b)": 3, "Question 2(a)": 1}
+
+
+def test_marks_that_disagree_are_reported():
+    bad = SCHEME.replace("M1 correct place value. ", "")
+    assert v.validate_paper(PAPER, bad) == ["Question 1(b) is worth 3 on the paper but the scheme gives 2"]
+
+
+def test_missing_and_extra_parts_are_reported():
+    assert any("not in the mark scheme" in p for p in v.validate_paper(PAPER, SCHEME.replace("(a) B1 hello.", "")))
+    assert any("not on the paper" in p for p in v.validate_paper(PAPER, SCHEME + "\n## Question 3\n(a) A1 x.\n"))
+
+
+def test_a_paper_without_marked_parts_is_a_problem():
+    assert v.validate_paper("# nothing", "# nothing") == ["the paper has no marked parts"]
+
+
+def test_two_mark_tokens_count_by_their_digit():
+    assert v.scheme_marks("## Question 1\n(a) B2 for the answer. M1 method.\n") == {"Question 1(a)": 3}
+
+
+# ── Practice papers in the library ──────────────────────────────────────────
+
+PBANNER = "> **Original Ciquis practice material**. It is **not** an official AQA past paper. **Review status: DRAFT, pending review by a qualified teacher.**"
+
+
+def with_paper(tmp_path, paper=PAPER, scheme=SCHEME, slug="maths-test-paper"):
+    d = tmp_path / "practice"; d.mkdir(exist_ok=True)
+    (d / f"{slug}.md").write_text(paper.replace("# Paper", f"# Paper\n\n{PBANNER}", 1))
+    if scheme is not None:
+        (d / f"{slug}-mark-scheme.md").write_text(scheme.replace("# Scheme", f"# Scheme\n\n{PBANNER}", 1))
+
+
+def test_a_good_practice_paper_validates_and_is_counted(tmp_path):
+    lib(tmp_path, topic_text()); with_paper(tmp_path)
+    r = v.validate_library(tmp_path)
+    assert r["papers"] == 1 and r["problems"] == []
+
+
+def test_a_paper_without_a_scheme_or_with_wrong_marks_is_a_problem(tmp_path):
+    lib(tmp_path, topic_text()); with_paper(tmp_path, scheme=None)
+    assert any("has no mark scheme" in p for p in v.validate_library(tmp_path)["problems"])
+    with_paper(tmp_path, scheme=SCHEME.replace("A1 7.", ""))
+    assert any("worth 2 on the paper" in p for p in v.validate_library(tmp_path)["problems"])
+
+
+def test_a_paper_must_say_it_is_not_an_official_paper(tmp_path):
+    lib(tmp_path, topic_text()); with_paper(tmp_path)
+    f = tmp_path / "practice" / "maths-test-paper.md"
+    f.write_text(f.read_text().replace("not** an official AQA past paper", "an AQA paper"))
+    assert any("not an official AQA paper" in p for p in v.validate_library(tmp_path)["problems"])
+
+
+def test_papers_appear_in_the_review_manifest_and_approval_needs_both_files(tmp_path):
+    import hashlib
+    lib(tmp_path, topic_text()); with_paper(tmp_path)
+    row = [r for r in v.review_manifest(tmp_path) if r["subject"] == "practice"][0]
+    assert row["review_status"] == "pending_teacher_review" and row["automatic_validation"] == "passed" and "6 marks in 3 parts" in row["review_notes"]
+    (tmp_path / "reviews.json").write_text(json.dumps({"reviews": {"practice/maths-test-paper": {"outcome": "approved", "reviewer": "A. Teacher", "date": "2026-12-05", "sha256": row["sha256"]}}}))
+    assert [r for r in v.review_manifest(tmp_path) if r["subject"] == "practice"][0]["review_status"] == "approved"
+    s = tmp_path / "practice" / "maths-test-paper-mark-scheme.md"
+    s.write_text(s.read_text() + "\nlate edit\n")
+    assert [r for r in v.review_manifest(tmp_path) if r["subject"] == "practice"][0]["review_status"] == "approval_void_file_changed"
