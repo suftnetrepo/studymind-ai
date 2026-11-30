@@ -45,6 +45,7 @@ from app.db.schemas import (
     WeekCreate, WeekSchema,
 )
 from app.ingestion.ingestor import ALLOWED_EXTENSIONS, get_ingestor
+from app.gcse import assert_gcse_module_visible, gcse_open_to, is_gcse_module, not_gcse_clause
 from app.logging_config import get_logger
 from app.retrieval.typesense_client import (
     delete_document_chunks, get_typesense_client, mark_chunks_superseded,
@@ -174,6 +175,7 @@ async def create_module(
     schema.document_count = 0
     schema.student_count  = 0
     schema.emoji          = (module.module_metadata or {}).get("emoji")
+    schema.system_managed = is_gcse_module(module)
     log.info("module_created", module_id=str(module.id), course_code=module.course_code)
     return schema
 
@@ -197,6 +199,8 @@ async def list_modules(
         query = select(Module).where(
             (Module.owner_id == current_user.id) | (Module.id.in_(enrolled))
         )
+        if not gcse_open_to(current_user):
+            query = query.where(not_gcse_clause())  # GCSE modules stay hidden while GCSE is closed to this user
 
     if status:
         query = query.where(Module.status == status)
@@ -234,6 +238,7 @@ async def list_modules(
         s.document_count = doc_count
         s.student_count  = student_count
         s.emoji          = (m.module_metadata or {}).get("emoji")
+        s.system_managed = is_gcse_module(m)
         if m.owner_id != current_user.id:
             s.enrolled_at = my_enrolled_at.get(m.id)
         if m.owner_id != current_user.id and my_enrolment.get(m.id) == "archived":
@@ -289,6 +294,7 @@ async def get_module(
 
     schema          = ModuleDetailSchema.model_validate(module)
     schema.weeks    = [WeekSchema.model_validate(w) for w in module.weeks]
+    schema.system_managed = is_gcse_module(module)
     schema.document_count = (await db.execute(
         select(func.count()).select_from(ModuleDocument)
         .where(ModuleDocument.module_id == module_id, ModuleDocument.is_latest == True)
@@ -515,6 +521,7 @@ async def enrol_in_module(
 
     # Check module exists and is enrollable
     module = await _get_module_or_404(module_id, db)
+    assert_gcse_module_visible(module, current_user)
     if module.access_type == "personal" and module.owner_id != current_user.id:
         raise HTTPException(status_code=403, detail="Cannot enrol in a personal module")
     if module.status == "draft":
@@ -734,6 +741,9 @@ async def leave_module(
     )).scalar_one_or_none()
     if not enrolment:
         raise HTTPException(status_code=404, detail="Not enrolled in this module")
+    # System-managed modules (the GCSE subjects) are enrolled automatically and cannot be left.
+    if is_gcse_module(await _get_module_or_404(module_id, db)):
+        raise HTTPException(status_code=403, detail="GCSE subjects are managed by Ciquis and can't be left")
     await db.delete(enrolment)
     await db.commit()
     log.info("student_left_module", student_id=str(current_user.id), module_id=str(module_id))
@@ -1321,6 +1331,7 @@ async def _get_accessible_module(
 ) -> Module:
     """Module the current user can read — owner OR enrolled student."""
     module = await _get_module_or_404(module_id, db)
+    assert_gcse_module_visible(module, user)
 
     # Owner always has access
     if module.owner_id == user.id or user.role == "admin":

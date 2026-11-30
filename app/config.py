@@ -92,6 +92,17 @@ class Settings(BaseSettings):
     def enabled_role_list(self) -> list[str]:
         return [r.strip() for r in self.enabled_roles.split(",") if r.strip()]
 
+    # ── GCSE learning pathway ─────────────────────────────────────────────
+    # Off by default. While off, GCSE sign-up is refused, GCSE modules are hidden and their
+    # endpoints answer 404 for everyone except the module owner, admins and GCSE_INTERNAL_EMAILS
+    # (comma-separated accounts allowed to test it before launch).
+    gcse_enabled: bool = False
+    gcse_internal_emails: str = ""
+
+    @property
+    def gcse_internal_email_list(self) -> list[str]:
+        return [e.strip().lower() for e in self.gcse_internal_emails.split(",") if e.strip()]
+
     # ── JWT Auth ──────────────────────────────────────────────────────────
     jwt_secret_key: str = Field(default="change-me-in-production-use-32-char-min")
     jwt_algorithm: str = "HS256"

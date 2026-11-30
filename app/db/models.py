@@ -135,6 +135,12 @@ class User(Base):
     last_login: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     profile: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
 
+    @property
+    def learning_profile(self) -> Optional[dict]:
+        """{"type": "gcse", ...} for GCSE students, else None. Read from the server-managed `profile["gcse"]` key."""
+        gcse = (self.profile or {}).get("gcse")
+        return {"type": "gcse", **gcse} if isinstance(gcse, dict) else None
+
     institution: Mapped[Optional["Institution"]] = relationship("Institution", back_populates="users")
     department: Mapped[Optional["Department"]] = relationship("Department", back_populates="users")
     refresh_tokens: Mapped[list["RefreshToken"]] = relationship(
