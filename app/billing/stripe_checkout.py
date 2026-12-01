@@ -58,7 +58,7 @@ async def create_checkout(user_id: str, email: str) -> dict:
         "cancel_url": s.studymind_checkout_cancel_url,
         "line_items[0][price_data][currency]": "gbp",
         "line_items[0][price_data][unit_amount]": str(PLUS_PRICE_GBP_PENCE),
-        "line_items[0][price_data][product_data][name]": "StudyMind Plus — 28-day pass",
+        "line_items[0][price_data][product_data][name]": "Ciquis Plus — 28-day pass",
         "line_items[0][quantity]": "1",
         "client_reference_id": user_id,
         "metadata[studymind_user_id]": user_id,

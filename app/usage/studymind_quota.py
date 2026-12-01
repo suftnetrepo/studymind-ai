@@ -21,7 +21,7 @@ from app.db.models import StudyMindEntitlement, StudyMindUsageCounter
 
 FREE_LIMITS = {"chat": 10, "quiz": 2, "flashcards": 2, "summary": 1}
 PLUS_LIMITS = {"chat": 200, "quiz": 30, "flashcards": 30, "summary": 15}
-PLUS_PRICE_GBP_PENCE = 399
+PLUS_PRICE_GBP_PENCE = 2000
 PLUS_DURATION_DAYS = 28
 
 

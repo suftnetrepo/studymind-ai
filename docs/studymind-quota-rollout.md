@@ -3,7 +3,7 @@
 ## Approved product rules
 
 - Free: 10 chat, 2 quiz, 2 flashcard, 1 summary generation per UTC calendar month.
-- Plus: £3.99 for 28 days, 200 chat, 30 quiz, 30 flashcard, 15 summary generations.
+- Plus: £20 for 28 days, 200 chat, 30 quiz, 30 flashcard, 15 summary generations.
 - Web-only purchases; Mobile never initiates payment. Both clients use the same canonical AI user UUID.
 - No unlimited AI plan. Module/storage limits (free: 2 modules/25MB; Plus: 20 modules/500MB) are **not yet enforced**.
 

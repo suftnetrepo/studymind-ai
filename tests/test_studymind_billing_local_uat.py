@@ -123,7 +123,7 @@ async def user():
 def _paid_session(uid, sid=None, pi=None):
     sid = sid or f"cs_test_{uuid.uuid4().hex}"
     return {"id": sid, "livemode": False, "mode": "payment", "payment_status": "paid", "status": "complete", "currency": "gbp",
-            "amount_total": 399, "client_reference_id": str(uid), "metadata": {"studymind_user_id": str(uid), "studymind_product": "plus_28d_v1"},
+            "amount_total": 2000, "client_reference_id": str(uid), "metadata": {"studymind_user_id": str(uid), "studymind_product": "plus_28d_v1"},
             "payment_intent": pi or f"pi_{uuid.uuid4().hex}"}
 
 
@@ -307,7 +307,7 @@ async def _captured_checkout_form(**settings_overrides):
 async def test_checkout_request_defaults_are_unchanged():
     form = await _captured_checkout_form()
     assert form["_url"] == "https://api.stripe.com/v1/checkout/sessions"
-    assert form["line_items[0][price_data][unit_amount]"] == "399" and form["line_items[0][price_data][currency]"] == "gbp"
+    assert form["line_items[0][price_data][unit_amount]"] == "2000" and form["line_items[0][price_data][currency]"] == "gbp"
     assert "managed_payments[enabled]" not in form and "line_items[0][price_data][product_data][tax_code]" not in form
 
 
