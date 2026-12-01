@@ -18,11 +18,11 @@ log = get_logger(__name__)
 @router.post("/checkout")
 async def checkout(current_user: User = Depends(require_auth)):
     if not checkout_configured():
-        raise HTTPException(status_code=503, detail="StudyMind Plus checkout is not available yet.")
+        raise HTTPException(status_code=503, detail="Ciquis Plus checkout is not available yet.")
     # One pass at a time: overlapping purchases are not summed, so a user who already has Plus must not be charged again.
     async with AsyncSessionLocal() as db:
         if await has_active_plus(db, current_user.id):
-            raise HTTPException(status_code=409, detail="You already have an active StudyMind Plus pass.")
+            raise HTTPException(status_code=409, detail="You already have an active Ciquis Plus pass.")
     try:
         return await create_checkout(str(current_user.id), current_user.email)
     except Exception as exc:
