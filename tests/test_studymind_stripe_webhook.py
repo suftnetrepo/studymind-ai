@@ -41,7 +41,7 @@ def valid_session():
     user_id = str(uuid4())
     return {"id": "cs_test_123", "livemode": False, "mode": "payment",
             "payment_status": "paid", "status": "complete", "currency": "gbp",
-            "amount_total": 399, "client_reference_id": user_id,
+            "amount_total": 2000, "client_reference_id": user_id,
             "payment_intent": "pi_test_123",
             "metadata": {"studymind_user_id": user_id, "studymind_product": "plus_28d_v1"}}
 
