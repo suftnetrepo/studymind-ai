@@ -1,4 +1,4 @@
-"""Stripe test-mode webhook verification and idempotent paid Checkout reconciliation.
+"""Stripe webhook verification and idempotent paid Checkout reconciliation (test or live mode, matching the configured key).
 
 No browser redirect can grant an entitlement. Billing stays disabled by default.
 Refunds/disputes require a separate lifecycle handler before rollout.
@@ -17,7 +17,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
-from app.billing.stripe_checkout import stripe_api_base
+from app.billing.stripe_checkout import live_mode, stripe_api_base
 from app.db.models import StudyMindEntitlement
 from app.usage.studymind_quota import PLUS_DURATION_DAYS, PLUS_LIMITS, PLUS_PRICE_GBP_PENCE
 
@@ -56,8 +56,8 @@ def verify_stripe_signature(body: bytes, header: str, secret: str, *, now: int |
 
 async def retrieve_paid_checkout(session_id: str) -> dict:
     """Re-read the authoritative Checkout Session, never trust webhook fields alone."""
-    if not session_id.startswith("cs_test_"):
-        raise InvalidStripeWebhook("Only test-mode sessions are supported")
+    if not session_id.startswith("cs_live_" if live_mode() else "cs_test_"):
+        raise InvalidStripeWebhook("Checkout session is not in the configured Stripe mode")
     settings = get_settings()
     async with httpx.AsyncClient(timeout=15) as client:
         response = await client.get(
@@ -71,7 +71,7 @@ async def retrieve_paid_checkout(session_id: str) -> dict:
 def validate_paid_checkout(session: dict) -> tuple[UUID, str]:
     metadata = session.get("metadata") or {}
     user_ref = metadata.get("studymind_user_id")
-    if (session.get("livemode") is not False
+    if (session.get("livemode") is not live_mode()
         or session.get("mode") != "payment"
         or session.get("payment_status") != "paid"
         or session.get("status") != "complete"

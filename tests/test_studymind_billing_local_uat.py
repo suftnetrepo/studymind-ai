@@ -69,10 +69,15 @@ def test_return_urls_need_https_except_loopback_in_development(url, env, ok):
         assert sc.checkout_configured() is ok
 
 
-@pytest.mark.parametrize("key", ["sk_live_abc", "rk_live_abc", "pk_test_abc", "", "sk_prod"])
-def test_non_test_secret_keys_fail_closed(key):
+@pytest.mark.parametrize("key", ["rk_live_abc", "pk_test_abc", "pk_live_abc", "", "sk_prod"])
+def test_unrecognised_secret_keys_fail_closed(key):
     with patch.object(sc, "get_settings", return_value=_s(studymind_stripe_secret_key=key)):
         assert sc.checkout_configured() is False
+
+
+def test_live_secret_keys_are_accepted():
+    with patch.object(sc, "get_settings", return_value=_s(studymind_stripe_secret_key="sk_live_abc")):
+        assert sc.checkout_configured() is True and sc.live_mode() is True
 
 
 # ── Part 2: database-backed behaviour ─────────────────────────────────────

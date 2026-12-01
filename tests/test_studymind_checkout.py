@@ -23,7 +23,9 @@ def test_checkout_requires_complete_configuration():
         s.studymind_billing_enabled = True
         assert checkout_configured()
         s.studymind_stripe_secret_key = "sk_live_fake"
-        assert not checkout_configured()
+        assert checkout_configured()          # live keys are accepted
+        s.studymind_stripe_secret_key = "sk_prod_fake"
+        assert not checkout_configured()      # anything that is not sk_test_ / sk_live_ is not
 
 
 @pytest.mark.asyncio
