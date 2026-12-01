@@ -3,7 +3,7 @@
 ## Implemented (feature branch only)
 - Authenticated POST /api/billing/checkout; fixed £20 GBP one-time payment, no subscription.
 - Canonical user ID and email supplied from JWT-authenticated backend identity.
-- Test-mode keys only; STUDYMIND_BILLING_ENABLED defaults false.
+- Test (`sk_test_`) or live (`sk_live_`) keys: the key decides the mode, and Checkout sessions, payment intents and charges must be in that same mode. STUDYMIND_BILLING_ENABLED defaults false.
 - Checkout requires STUDYMIND_STRIPE_SECRET_KEY, STUDYMIND_STRIPE_WEBHOOK_SECRET, STUDYMIND_CHECKOUT_SUCCESS_URL and STUDYMIND_CHECKOUT_CANCEL_URL.
 - Checkout does **not** grant access or trust browser success redirects.
 

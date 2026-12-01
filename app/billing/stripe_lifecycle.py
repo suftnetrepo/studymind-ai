@@ -1,4 +1,4 @@
-"""Test-mode payment reversal reconciliation. No changes to production by default."""
+"""Payment reversal reconciliation (refunds and disputes), in the same Stripe mode as the configured key."""
 from __future__ import annotations
 
 import httpx
@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
-from app.billing.stripe_checkout import stripe_api_base
+from app.billing.stripe_checkout import live_mode, stripe_api_base
 from app.db.models import StudyMindEntitlement
 from app.billing.stripe_webhook import InvalidStripeWebhook
 
@@ -23,8 +23,8 @@ async def retrieve_payment_intent(payment_intent_id: str) -> dict:
         )
     response.raise_for_status()
     intent = response.json()
-    if intent.get("id") != payment_intent_id or intent.get("livemode") is not False:
-        raise InvalidStripeWebhook("Invalid test-mode payment intent")
+    if intent.get("id") != payment_intent_id or intent.get("livemode") is not live_mode():
+        raise InvalidStripeWebhook("Invalid payment intent for the configured Stripe mode")
     return intent
 
 
@@ -37,7 +37,7 @@ def payment_reversal_status(intent: dict) -> str | None:
     charge = intent.get("latest_charge")
     if not isinstance(charge, dict):
         raise InvalidStripeWebhook("Charge details unavailable")
-    if charge.get("livemode") is not False or charge.get("payment_intent") != intent.get("id"):
+    if charge.get("livemode") is not live_mode() or charge.get("payment_intent") != intent.get("id"):
         raise InvalidStripeWebhook("Charge does not match payment")
     amount = charge.get("amount")
     refunded = charge.get("amount_refunded")

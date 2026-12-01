@@ -34,6 +34,11 @@ def _return_url_ok(url: str, app_env: str) -> bool:
     return parts.scheme == "http" and parts.hostname in _LOOPBACK and app_env in _LOCAL_ENVS   # local development only
 
 
+def live_mode() -> bool:
+    """True when the configured secret key is a live key. Everything Stripe reports back (sessions, payment intents, charges) must be in this same mode."""
+    return get_settings().studymind_stripe_secret_key.startswith("sk_live_")
+
+
 def checkout_configured() -> bool:
     s = get_settings()
     urls = (s.studymind_checkout_success_url, s.studymind_checkout_cancel_url)
@@ -41,7 +46,7 @@ def checkout_configured() -> bool:
         stripe_api_base()
     except RuntimeError:
         return False
-    return bool(s.studymind_billing_enabled and s.studymind_stripe_secret_key.startswith("sk_test_")
+    return bool(s.studymind_billing_enabled and s.studymind_stripe_secret_key.startswith(("sk_test_", "sk_live_"))
                 and s.studymind_stripe_webhook_secret.startswith("whsec_")
                 and all(_return_url_ok(url, s.app_env) for url in urls))
 
