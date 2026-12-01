@@ -1012,3 +1012,70 @@ class AssignmentSubmission(Base):
     graded_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
     assignment: Mapped["Assignment"] = relationship("Assignment", back_populates="submissions")
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# GCSE assessments (additive: two new tables, nothing existing is altered)
+# ═══════════════════════════════════════════════════════════════════════════
+
+class Assessment(Base):
+    """A GCSE practice assessment: its settings, lifecycle, and (once marked) its result."""
+    __tablename__ = "assessments"
+    __table_args__ = (
+        UniqueConstraint("user_id", "client_request_id", name="uq_assessments_user_request"),
+        Index("ix_assessments_user_module", "user_id", "module_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    module_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("modules.id", ondelete="CASCADE"), nullable=False)
+    client_request_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)  # makes a double-submitted create a no-op
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    scope: Mapped[str] = mapped_column(String(16), nullable=False)               # single | combined | all
+    topics: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)    # [{"id", "title"}]
+    tier: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
+    question_types: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
+    question_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    time_limit_minutes: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="draft")  # draft | scheduled | in_progress | completed
+    scheduled_for: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    started_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    deadline_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    submitted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    marks_awarded: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    marks_available: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    score: Mapped[Optional[float]] = mapped_column(Float, nullable=True)         # percentage, null until marked
+    result: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)         # topic performance and recommendations
+
+    questions: Mapped[list["AssessmentQuestion"]] = relationship(
+        "AssessmentQuestion", back_populates="assessment", cascade="all, delete-orphan", order_by="AssessmentQuestion.position"
+    )
+
+
+class AssessmentQuestion(Base):
+    """One question with its marking guidance (server-side only until the assessment is completed) and the student's saved answer."""
+    __tablename__ = "assessment_questions"
+    __table_args__ = (UniqueConstraint("assessment_id", "position", name="uq_assessment_question_position"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    assessment_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("assessments.id", ondelete="CASCADE"), nullable=False)
+    position: Mapped[int] = mapped_column(Integer, nullable=False)
+    qtype: Mapped[str] = mapped_column(String(16), nullable=False)               # mcq | short_answer | exam_style
+    topic_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    topic_title: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    question: Mapped[str] = mapped_column(Text, nullable=False)
+    options: Mapped[Optional[list]] = mapped_column(JSONB, nullable=True)
+    max_marks: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    correct_answer: Mapped[Optional[str]] = mapped_column(Text, nullable=True)   # option id for mcq, the expected answer otherwise
+    mark_scheme: Mapped[Optional[list]] = mapped_column(JSONB, nullable=True)    # [{"point", "marks"}]
+    explanation: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    worked_solution: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    answer: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    answered_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    marks_awarded: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    verdict: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)    # correct | partial | incorrect
+    feedback: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    marking_method: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)  # auto | ai
+
+    assessment: Mapped["Assessment"] = relationship("Assessment", back_populates="questions")
