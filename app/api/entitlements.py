@@ -15,9 +15,14 @@ from app.config import get_settings
 from app.db.models import StudyMindEntitlement, StudyMindUsageCounter, User
 from app.usage.studymind_quota import FREE_LIMITS
 
-from app.billing.stripe_checkout import checkout_configured
+from app.billing.stripe_checkout import checkout_configured, live_mode
 
 router = APIRouter(prefix="/api", tags=["entitlements"])
+
+
+def _test_mode() -> bool:
+    """True only when checkout is available AND runs on a Stripe test key, so the web page may say "test payments". False when billing is off."""
+    return checkout_configured() and not live_mode()
 
 
 def _web_allowances(features: dict) -> dict:
@@ -56,7 +61,8 @@ async def my_entitlements(
         return {"plan": "free", "expires_at": None, "features": features,
                 "allowances": _web_allowances(features),
                 "enforcement_enabled": get_settings().studymind_quota_enabled,
-                "purchase_available": checkout_configured()}
+                "purchase_available": checkout_configured(),
+                "test_mode": _test_mode()}
 
     # Multiple overlapping purchases are not summed until the billing policy is finalised.
     entitlement = rows[0]
@@ -76,4 +82,5 @@ async def my_entitlements(
         "features": features, "allowances": _web_allowances(features),
         "enforcement_enabled": get_settings().studymind_quota_enabled,
         "purchase_available": checkout_configured(),
+        "test_mode": _test_mode(),
     }
