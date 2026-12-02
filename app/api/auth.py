@@ -101,7 +101,7 @@ async def register(body: RegisterRequest, background_tasks: BackgroundTasks, db:
         role=body.role,
         is_active=True,
         is_verified=False,   # email verification — Phase 2
-        profile=new_gcse_profile() if is_gcse else None,
+        profile=new_gcse_profile(exam_board=body.exam_board) if is_gcse else None,
     )
     db.add(user)
     await db.commit()

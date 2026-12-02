@@ -141,6 +141,12 @@ class User(Base):
         gcse = (self.profile or {}).get("gcse")
         return {"type": "gcse", **gcse} if isinstance(gcse, dict) else None
 
+    @property
+    def exam_board(self) -> Optional[str]:
+        """The GCSE exam board chosen at registration (aqa | edexcel | ocr), or None."""
+        gcse = (self.profile or {}).get("gcse")
+        return gcse.get("exam_board") if isinstance(gcse, dict) else None
+
     institution: Mapped[Optional["Institution"]] = relationship("Institution", back_populates="users")
     department: Mapped[Optional["Department"]] = relationship("Department", back_populates="users")
     refresh_tokens: Mapped[list["RefreshToken"]] = relationship(

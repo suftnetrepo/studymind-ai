@@ -89,13 +89,43 @@ TIER_RULES = {
     "higher": "\nThe student is revising at HIGHER tier: include Higher-tier content and the more demanding exam-style questions.\n",
 }
 
+EXAM_BOARD_RULES = {
+    "aqa": """
+EXAM BOARD: AQA
+- Use AQA GCSE terminology and specification language throughout
+- Model practice questions on AQA exam style (structured questions, command words: describe, explain, evaluate)
+- Use AQA mark scheme conventions: 'allow', 'accept', 'do not allow'
+- Reference AQA required practicals where relevant
+""",
+    "edexcel": """
+EXAM BOARD: Edexcel (Pearson)
+- Use Edexcel GCSE terminology and specification language throughout
+- Model practice questions on Edexcel exam style
+- Use Edexcel mark scheme conventions
+- Reference Edexcel required core practicals where relevant
+""",
+    "ocr": """
+EXAM BOARD: OCR
+- Use OCR GCSE terminology and specification language throughout
+- Model practice questions on OCR exam style (context-based scenarios)
+- Use OCR mark scheme conventions
+- Reference OCR required practicals where relevant
+- Note: OCR has two Chemistry specifications (Gateway and 21st Century); if the student's materials indicate which, use that one
+""",
+}
 
-def build_system_prompt(complexity: str = "normal", audience: str | None = None) -> str:
+
+def build_system_prompt(
+    complexity: str = "normal",
+    audience: str | None = None,
+    exam_board: str | None = None,
+) -> str:
     modifier = COMPLEXITY_MODIFIERS.get(complexity, COMPLEXITY_MODIFIERS["normal"])
     # audience is None, "gcse", or "gcse:foundation" / "gcse:higher" (the student's chosen tier)
     kind, _, tier = (audience or "").partition(":")
     young = (YOUNG_LEARNER_RULES + TIER_RULES.get(tier, "")) if kind == "gcse" else ""
-    return f"{SYSTEM_PROMPT}\n{modifier}{young}\n{MARKDOWN_RULES}"
+    board_rules = EXAM_BOARD_RULES.get((exam_board or "").lower(), "") if kind == "gcse" else ""
+    return f"{SYSTEM_PROMPT}\n{modifier}{young}{board_rules}\n{MARKDOWN_RULES}"
 
 QA_PROMPT_TMPL = """\
 {system_prompt}
@@ -303,6 +333,7 @@ class RAGPipeline:
         week_number: int | None     = None,
         complexity: str             = "normal",
         audience: str | None        = None,
+        exam_board: str | None      = None,
         fallback_top_k: int         = 0,
         chunk_ranges: list[tuple[str, int, int]] | None = None,
         topic: str | None           = None,
@@ -372,7 +403,7 @@ class RAGPipeline:
         )
 
         prompt = QA_PROMPT.format(
-            system_prompt=build_system_prompt(complexity, audience),
+            system_prompt=build_system_prompt(complexity, audience, exam_board),
             history=_format_history(history),
             scope_description=scope_desc,
             context_str=context_str,
@@ -438,6 +469,7 @@ class RAGPipeline:
         week_number: int | None     = None,
         complexity: str             = "normal",
         audience: str | None        = None,
+        exam_board: str | None      = None,
         chunk_ranges: list[tuple[str, int, int]] | None = None,
         topic: str | None           = None,
     ) -> tuple[Any, list[SourceCitation], ScopeIndicator]:
@@ -483,7 +515,7 @@ class RAGPipeline:
         )
 
         prompt = QA_PROMPT.format(
-            system_prompt=build_system_prompt(complexity, audience),
+            system_prompt=build_system_prompt(complexity, audience, exam_board),
             history=_format_history(history),
             scope_description=scope_desc,
             context_str=context_str,

@@ -88,8 +88,12 @@ def set_tier(user: User, tier: str) -> None:
     user.profile = profile
 
 
-def new_gcse_profile() -> dict:
-    return {GCSE_KEY: {"since": datetime.now(timezone.utc).isoformat(), "tier": None}}
+VALID_EXAM_BOARDS = {"aqa", "edexcel", "ocr"}
+
+
+def new_gcse_profile(exam_board: str | None = None) -> dict:
+    board = exam_board.lower() if exam_board and exam_board.lower() in VALID_EXAM_BOARDS else None
+    return {GCSE_KEY: {"since": datetime.now(timezone.utc).isoformat(), "tier": None, "exam_board": board}}
 
 
 def merge_profile_update(existing: dict | None, incoming: dict) -> dict:

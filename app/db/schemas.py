@@ -21,6 +21,16 @@ class RegisterRequest(BaseModel):
     role: str = Field(..., description="admin | lecturer | student | self_learner")
     institution_code: Optional[str] = Field(default=None, max_length=64)
     learning_profile: Optional[str] = Field(default=None, description="gcse — GCSE student sign-up (role must be student)")
+    exam_board: Optional[str] = Field(default=None, description="aqa | edexcel | ocr — GCSE exam board (learning_profile must be gcse)")
+
+    @field_validator("exam_board")
+    @classmethod
+    def validate_exam_board(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return v
+        if v.lower() not in {"aqa", "edexcel", "ocr"}:
+            raise ValueError("exam_board must be 'aqa', 'edexcel', or 'ocr'")
+        return v.lower()
 
     @field_validator("learning_profile")
     @classmethod
@@ -75,6 +85,7 @@ class UserSchema(BaseModel):
     created_at: datetime
     last_login: Optional[datetime] = None
     learning_profile: Optional[dict] = None
+    exam_board: Optional[str] = None
 
 
 class ForgotPasswordRequest(BaseModel):
