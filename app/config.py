@@ -88,6 +88,18 @@ class Settings(BaseSettings):
     # Comma-separated roles that may self-register. Existing accounts of any role keep working.
     enabled_roles: str = "self_learner"
 
+    # ── CORS ──────────────────────────────────────────────────────────────
+    # The browser uploads files straight to this API, so the web app's origin must be allowed. The production origins below are always
+    # allowed. CORS_ALLOWED_ORIGINS adds more (comma-separated), for local development and staging, e.g. http://localhost:3000.
+    cors_allowed_origins: str = ""
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        defaults = ["https://learnify-lfhf.onrender.com", "https://studymind-web.onrender.com", "https://dashboard.aismartlearner.com",
+                    "https://ciquis.com", "https://www.ciquis.com"]
+        extra = [o.strip().rstrip("/") for o in self.cors_allowed_origins.split(",") if o.strip() and o.strip() != "*"]
+        return list(dict.fromkeys(defaults + extra))  # de-duplicated, production origins first
+
     @property
     def enabled_role_list(self) -> list[str]:
         return [r.strip() for r in self.enabled_roles.split(",") if r.strip()]
