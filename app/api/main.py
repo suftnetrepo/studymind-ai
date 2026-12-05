@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 
 from app.agents.llm_factory import configure_llama_settings
 from app.api.auth import router as auth_router
@@ -84,6 +84,14 @@ def create_app() -> FastAPI:
         docs_url="/docs",
         redoc_url="/redoc",
     )
+
+    @app.exception_handler(Exception)
+    async def provider_unavailable(request, exc):
+        """AI provider or search service down: a plain 503 with no provider text. Everything else keeps the default 500."""
+        from app.ai_errors import AI_UNAVAILABLE, UNAVAILABLE_MESSAGE, is_provider_error
+        if is_provider_error(exc):
+            return JSONResponse(status_code=503, content={"detail": UNAVAILABLE_MESSAGE, "code": AI_UNAVAILABLE}, headers={"Retry-After": "60"})
+        return PlainTextResponse("Internal Server Error", status_code=500)
 
     app.add_middleware(
         CORSMiddleware,

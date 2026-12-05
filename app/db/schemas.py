@@ -206,6 +206,7 @@ class DocumentUploadResponse(BaseModel):
     filename: str
     status: str
     message: str
+    error_code: Optional[str] = None   # "ai_unavailable" when indexing failed because the AI service was down
 
 
 # ── Health ─────────────────────────────────────────────────────────────────
@@ -490,6 +491,7 @@ class ModuleDocumentSchema(BaseModel):
     chunk_count: int = 0
     status: str = ""
     indexed_at: Optional[datetime] = None
+    index_error: Optional[str] = None   # "ai_unavailable" on a failed file when the AI service, not the file, was the cause
 
 
 class DocumentVersionSchema(BaseModel):

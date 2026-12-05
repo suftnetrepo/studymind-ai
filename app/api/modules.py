@@ -45,6 +45,7 @@ from app.db.schemas import (
     WeekCreate, WeekSchema,
 )
 from app.ingestion.ingestor import ALLOWED_EXTENSIONS, get_ingestor
+from app.ai_errors import AI_UNAVAILABLE, INDEX_UNAVAILABLE_MESSAGE
 from app.gcse import assert_gcse_module_visible, gcse_open_to, is_gcse_module, not_gcse_clause
 from app.logging_config import get_logger
 from app.retrieval.typesense_client import (
@@ -947,9 +948,12 @@ async def _ingest_module_document(
             doc_obj.status      = result["status"]
             doc_obj.chunk_count = result["chunk_count"]
             doc_obj.error_message = (
-                "Document indexing failed. Please try again or contact support."
+                (INDEX_UNAVAILABLE_MESSAGE if result.get("error_code") == AI_UNAVAILABLE else "Document indexing failed. Please try again or contact support.")
                 if result["status"] == "failed" else None
             )
+            if result.get("error_code"):
+                # A stable marker the web app can read, so a failed file is not blamed when the AI service was down (new dict: JSONB change).
+                doc_obj.doc_metadata = {**(doc_obj.doc_metadata or {}), "index_error": result["error_code"]}
             doc_obj.indexed_at  = result["indexed_at"]
             if result.get("sections"):
                 # Detected chapters/sections (see app/ingestion/structure.py). A new dict, so the JSONB change is saved.
@@ -992,6 +996,7 @@ async def _ingest_module_document(
             if result["status"] == "indexed"
             else f"Ingestion failed: {result['error']}"
         ),
+        error_code=result.get("error_code"),
     )
 
 
@@ -1200,6 +1205,7 @@ async def list_module_documents(
         s.chunk_count       = doc.chunk_count
         s.status            = doc.status
         s.indexed_at        = doc.indexed_at
+        s.index_error       = (doc.doc_metadata or {}).get("index_error") if doc.status == "failed" else None
         out.append(s)
     return out
 
