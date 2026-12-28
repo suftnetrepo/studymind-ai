@@ -45,9 +45,10 @@ def test_unsafe_test_target_rejected(url):
 
 
 @pytest.mark.parametrize("actual", [
-    ("other_test", "127.0.0.1", 55499),
-    ("studymind_test", "192.0.2.1", 55499),
-    ("studymind_test", "127.0.0.1", 5432),
+    ("other_test", "127.0.0.1", 55499, "None"),
+    ("studymind_test", "192.0.2.1", 55499, "None"),
+    ("studymind_test", "127.0.0.1", 5432, "None"),
+    ("studymind_test", "127.0.0.1", 55499, "/remote/data"),
 ])
 def test_server_identity_mismatch_rejected(actual):
     with pytest.raises(UnsafeTestDatabase, match="differs"):
@@ -65,3 +66,26 @@ def test_live_checkout_and_mismatched_engine():
     wrong = create_engine(settings.postgres_dsn_sync).url.set(database="different_test")
     with pytest.raises(UnsafeTestDatabase, match="parameters differ"):
         create_engine(wrong).connect()
+
+
+def test_pool_checkout_revalidates_and_preserves_transaction_behaviour():
+    if not os.environ.get("TEST_DATABASE_URL"):
+        pytest.skip("Requires a disposable local PostgreSQL server")
+    from app.config import get_settings
+    from tests.db_safety import TestTarget
+
+    engine = create_engine(get_settings().postgres_dsn_sync, pool_size=1, max_overflow=0)
+    try:
+        with engine.connect() as conn:
+            first_pid = conn.scalar(text("SELECT pg_backend_pid()"))
+            conn.execute(text("CREATE TEMP TABLE pytest_rollback_probe (id integer)"))
+            conn.rollback()
+        with engine.connect() as conn:
+            assert conn.scalar(text("SELECT pg_backend_pid()")) == first_pid
+            assert conn.scalar(text("SELECT to_regclass('pg_temp.pytest_rollback_probe')")) is None
+        from unittest.mock import patch
+        with patch.object(TestTarget, "verify", side_effect=UnsafeTestDatabase("checkout mismatch")):
+            with pytest.raises(UnsafeTestDatabase, match="checkout mismatch"):
+                engine.connect()
+    finally:
+        engine.dispose()

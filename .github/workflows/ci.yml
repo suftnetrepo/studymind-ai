@@ -12,19 +12,7 @@ jobs:
   backend:
     name: Backend tests
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_USER: sm_test
-          POSTGRES_PASSWORD: ci-only-password
-          POSTGRES_DB: studymind_test          # name must contain "test": destructive tests refuse any other DB
-        ports: ["5432:5432"]
-        options: >-
-          --health-cmd "pg_isready -U sm_test -d studymind_test"
-          --health-interval 5s --health-timeout 5s --health-retries 10
     env:
-      TEST_DATABASE_URL: postgresql://sm_test:ci-only-password@127.0.0.1:5432/studymind_test
       # Placeholders only. CI never calls OpenAI: AI boundaries are faked in tests.
       OPENAI_API_KEY: ci-placeholder-not-a-real-key
       JWT_SECRET_KEY: ci-placeholder-secret-minimum-32-characters
@@ -43,5 +31,29 @@ jobs:
       - name: Model configuration is priced (default model is in the price table)
         run: python scripts/print_model_config.py
 
-      - name: Tests
-        run: python -m pytest -q
+      - name: Safety checks without a database
+        shell: bash
+        run: |
+          env -u CI -u DATABASE_URL -u TEST_DATABASE_URL python -m pytest -q tests/test_db_safety.py
+          if env -u DATABASE_URL -u TEST_DATABASE_URL python -m pytest --collect-only -q tests/test_db_safety.py > /tmp/missing-test-db.log 2>&1; then
+            exit 1
+          fi
+          grep -F 'CI requires TEST_DATABASE_URL' /tmp/missing-test-db.log
+          if DATABASE_URL=postgresql://fixture@prod.example.invalid/studymind python -m pytest --collect-only -q tests/test_db_safety.py > /tmp/inherited-test-db.log 2>&1; then
+            exit 1
+          fi
+          grep -F 'Unset DATABASE_URL' /tmp/inherited-test-db.log
+
+      - name: Tests on a fresh local PostgreSQL cluster
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-16
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          export TEST_POSTGRES_DATA_DIR="$(mktemp -d)"
+          initdb -A trust -U sm_test -D "$TEST_POSTGRES_DATA_DIR"
+          pg_ctl -D "$TEST_POSTGRES_DATA_DIR" -l "$TEST_POSTGRES_DATA_DIR/server.log" -o '-h 127.0.0.1 -p 55498' start
+          trap 'pg_ctl -D "$TEST_POSTGRES_DATA_DIR" stop -m fast' EXIT
+          createdb -h 127.0.0.1 -p 55498 -U sm_test studymind_test
+          export TEST_DATABASE_URL=postgresql://sm_test@127.0.0.1:55498/studymind_test
+          python -m pytest -q

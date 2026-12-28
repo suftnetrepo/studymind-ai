@@ -6,6 +6,10 @@ from tests.db_safety import UnsafeTestDatabase, install_connection_check, resolv
 
 try:
     target = resolve_test_target(os.environ)
+    if target:
+        target.verify_local_cluster()
+    elif os.environ.get("CI"):
+        raise UnsafeTestDatabase("CI requires TEST_DATABASE_URL")
 except UnsafeTestDatabase as exc:
     raise pytest.UsageError(str(exc)) from None
 
