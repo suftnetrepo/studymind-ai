@@ -15,7 +15,8 @@ from app.api.v1 import documents as v1_documents
 from app.db.models import Document, PlatformDocument
 from app.storage import url_fetch
 from app.storage.url_fetch import FetchedFile, UrlFetchError, fetch_document
-from tests.test_v1_documents import (  # noqa: F401 — pytest fixtures
+from tests.test_v1_documents import (
+    pytestmark,  # noqa: F401 — pytest fixtures
     api_key, auth, client, db, fakes, session_token, sync_engine,
 )
 

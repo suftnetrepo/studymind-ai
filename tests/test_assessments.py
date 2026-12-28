@@ -23,6 +23,7 @@ from app.assessments import generator, marker
 from app.auth.dependencies import require_auth
 from app.config import get_settings
 from app.db.engine import Base, get_db
+from app.db.safety import assert_test_dsn
 from app.db.models import Assessment, AssessmentQuestion, Enrolment, Module, User
 
 settings = get_settings()
@@ -53,7 +54,7 @@ META = {"subject": "mathematics", "spec_code": "8300", "published": True,
 
 @pytest.fixture(scope="module")
 def sync_engine():
-    assert "test" in settings.postgres_db, "refusing to run destructive tests against a non-test DB"
+    assert_test_dsn(settings.postgres_dsn_sync)
     eng = create_engine(settings.postgres_dsn_sync, poolclass=NullPool)
     Base.metadata.create_all(eng)
     yield eng

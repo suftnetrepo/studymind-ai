@@ -6,7 +6,7 @@ services:
     container_name: studymind_typesense
     restart: unless-stopped
     ports:
-      - "8108:8108"
+      - "127.0.0.1:8108:8108"
     volumes:
       - typesense_data:/data
     command: >

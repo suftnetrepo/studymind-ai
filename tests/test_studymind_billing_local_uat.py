@@ -109,7 +109,8 @@ async def user():
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
     from app.db.engine import Base
     from app.db.models import User
-    assert "test" in settings.postgres_db, "refusing to run against a non-test database"
+    from app.db.safety import assert_test_dsn
+    assert_test_dsn(settings.postgres_dsn)
     engine = create_async_engine(settings.postgres_dsn, poolclass=NullPool)
     _maker = async_sessionmaker(engine, expire_on_commit=False)
     async with engine.begin() as conn:

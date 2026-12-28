@@ -6,6 +6,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase
 from app.config import get_settings
+from app.db.safety import assert_dsn_allowed_for_env
 
 
 class Base(DeclarativeBase):
@@ -14,6 +15,7 @@ class Base(DeclarativeBase):
 
 def _make_engine():
     settings = get_settings()
+    assert_dsn_allowed_for_env(settings.postgres_dsn, settings.app_env)
     connect_args = {}
     if settings.database_url:
         # Managed Postgres (e.g. Neon) requires TLS; asyncpg wants this via
@@ -63,9 +65,3 @@ async def create_all_tables() -> None:
     async with engine.begin() as conn:
         await conn.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": _CREATE_ALL_LOCK_KEY})
         await conn.run_sync(Base.metadata.create_all)
-
-
-async def drop_all_tables() -> None:
-    """Drop all tables — use only in tests or migrations."""
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.drop_all)

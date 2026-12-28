@@ -21,6 +21,7 @@ from app.api.v1 import platform as v1_platform
 from app.auth.api_key_auth import generate_api_key
 from app.config import get_settings
 from app.db.engine import Base, get_db
+from app.db.safety import assert_test_dsn
 from app.db.models import (
     ApiKey, Document, DocumentChunk, Module, ModuleDocument, PlatformCourse, PlatformDocument,
 )
@@ -49,7 +50,7 @@ pytestmark = pytest.mark.skipif(
 
 @pytest.fixture(scope="module")
 def sync_engine():
-    assert "test" in settings.postgres_db, "refusing to run destructive tests against a non-test DB"
+    assert_test_dsn(settings.postgres_dsn_sync)
     eng = create_engine(settings.postgres_dsn_sync, poolclass=NullPool)
     Base.metadata.create_all(eng)
     yield eng

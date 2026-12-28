@@ -1,25 +1,75 @@
 name: CI
 
+# Uses no secrets: every credential below is a throwaway value, so it is safe to run on pull requests from forks.
 on:
   pull_request:
   push:
     branches: [main, "feat/**", "fix/**"]
+  workflow_call:          # the production deployment runs these same checks first
 
 permissions:
   contents: read
 
+env:
+  OPENAI_API_KEY: ci-placeholder-not-a-real-key
+  JWT_SECRET_KEY: ci-placeholder-secret-minimum-32-characters
+  TYPESENSE_API_KEY: ci-placeholder
+
 jobs:
-  backend:
-    name: Backend tests
+  lint:
+    name: Lint
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install ruff==0.14.0
+      - run: ruff check .
+      - run: bash -n ops/deploy/studymind-deploy.sh scripts/start.sh
+
+  typecheck:
+    name: Typecheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip }
+      - run: pip install -r requirements.txt mypy==1.18.2
+      - run: mypy app scripts
+
+  unit:
+    name: Unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip }      # matches the production Dockerfile
+      - run: pip install -r requirements.txt
+      - name: Application import and route registration
+        run: python scripts/check_app_startup.py
+      - name: Model configuration is priced (default model is in the price table)
+        run: python scripts/print_model_config.py
+      - name: Tests that need no database (database tests skip themselves here)
+        run: python -m pytest -q
+
+  integration:
+    name: Integration tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     services:
       postgres:
         image: postgres:16
         env:
           POSTGRES_USER: sm_test
           POSTGRES_PASSWORD: ci-only-password
-          POSTGRES_DB: studymind_test          # name must contain "test": destructive tests refuse any other DB
-        ports: ["5432:5432"]
+          POSTGRES_DB: studymind_test          # must end in _test and be local: see docs/database-safety.md
+        ports: ["127.0.0.1:5432:5432"]
         options: >-
           --health-cmd "pg_isready -U sm_test -d studymind_test"
           --health-interval 5s --health-timeout 5s --health-retries 10
@@ -29,23 +79,11 @@ jobs:
       POSTGRES_DB: studymind_test
       POSTGRES_USER: sm_test
       POSTGRES_PASSWORD: ci-only-password
-      # Placeholders only. CI never calls OpenAI: AI boundaries are faked in tests.
-      OPENAI_API_KEY: ci-placeholder-not-a-real-key
-      JWT_SECRET_KEY: ci-placeholder-secret-minimum-32-characters
-      TYPESENSE_API_KEY: ci-placeholder
+      REQUIRE_TEST_DATABASE: "1"               # fail, rather than skip, if Postgres is unavailable
     steps:
       - uses: actions/checkout@v4
+        with: { persist-credentials: false }
       - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"        # matches the production Dockerfile
-          cache: pip
+        with: { python-version: "3.12", cache: pip }
       - run: pip install -r requirements.txt
-
-      - name: Application import and route registration
-        run: python scripts/check_app_startup.py
-
-      - name: Model configuration is priced (default model is in the price table)
-        run: python scripts/print_model_config.py
-
-      - name: Tests
-        run: python -m pytest -q
+      - run: python -m pytest -q
