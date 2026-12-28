@@ -9,12 +9,12 @@ from tests.db_safety import UnsafeTestDatabase, resolve_test_target
 LOCAL = "postgresql://tester@127.0.0.1:55499/studymind_test"
 
 
-def test_missing_test_dsn_blocks_postgres(monkeypatch):
+def test_missing_test_dsn_blocks_postgres():
     assert resolve_test_target({"POSTGRES_DB": "studymind_test"}) is None
     if os.environ.get("TEST_DATABASE_URL"):
         pytest.skip("No-target runtime check requires an unconfigured runner")
     with pytest.raises(UnsafeTestDatabase, match="is required"):
-        create_engine(LOCAL).connect()
+        create_engine(LOCAL.replace("postgresql:", "postgresql+psycopg2:")).connect()
 
 
 def test_inherited_production_dsn_rejected_even_with_local_test_target():
