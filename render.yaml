@@ -9,4 +9,4 @@ services:
       - key: PORT
         value: 8000
     healthCheckPath: /api/health
-    autoDeploy: true
+    autoDeploy: false   # deployments go through the approved workflow only

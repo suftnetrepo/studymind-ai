@@ -16,6 +16,11 @@ async def main():
     from app.db.engine import AsyncSessionLocal, create_all_tables
     from app.db.models import Institution, User, Semester, Module, Department, InstitutionCode
     from app.auth.security import hash_password
+    from app.config import get_settings
+    from app.db.safety import assert_local_dsn
+
+    # Creates accounts (an admin included) with published passwords: local databases only.
+    assert_local_dsn(get_settings().postgres_dsn)
 
     await create_all_tables()
 

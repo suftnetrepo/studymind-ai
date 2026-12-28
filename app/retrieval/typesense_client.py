@@ -74,7 +74,7 @@ def get_typesense_client() -> typesense.Client:
 
 
 def ensure_collection(client: typesense.Client) -> None:
-    """Create the collection if it does not exist. Drop and recreate if schema changed."""
+    """Create the collection if missing. An outdated one is dropped and recreated, except in production."""
     try:
         existing = client.collections[COLLECTION_NAME].retrieve()
         existing_fields = {f["name"] for f in existing.get("fields", [])}
@@ -84,6 +84,9 @@ def ensure_collection(client: typesense.Client) -> None:
 
         if not required_fields.issubset(existing_fields):
             log.warning("typesense_schema_outdated", collection=COLLECTION_NAME)
+            if get_settings().is_production:
+                # Recreating would erase every indexed document. Needs a planned re-index, never a side effect of startup.
+                raise RuntimeError("Typesense schema is outdated; refusing to delete the production collection")
             client.collections[COLLECTION_NAME].delete()
             client.collections.create(COLLECTION_SCHEMA)
             log.info("typesense_collection_recreated", collection=COLLECTION_NAME)
