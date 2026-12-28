@@ -24,11 +24,7 @@ jobs:
           --health-cmd "pg_isready -U sm_test -d studymind_test"
           --health-interval 5s --health-timeout 5s --health-retries 10
     env:
-      POSTGRES_HOST: 127.0.0.1
-      POSTGRES_PORT: "5432"
-      POSTGRES_DB: studymind_test
-      POSTGRES_USER: sm_test
-      POSTGRES_PASSWORD: ci-only-password
+      TEST_DATABASE_URL: postgresql://sm_test:ci-only-password@127.0.0.1:5432/studymind_test
       # Placeholders only. CI never calls OpenAI: AI boundaries are faked in tests.
       OPENAI_API_KEY: ci-placeholder-not-a-real-key
       JWT_SECRET_KEY: ci-placeholder-secret-minimum-32-characters

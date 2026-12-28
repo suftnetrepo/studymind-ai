@@ -83,12 +83,19 @@ def test_live_secret_keys_are_accepted():
 # ── Part 2: database-backed behaviour ─────────────────────────────────────
 
 def _db_available() -> bool:
+    from os import environ
+    from tests.db_safety import UnsafeTestDatabase
+
+    if not environ.get("TEST_DATABASE_URL"):
+        return False
     try:
         eng = create_engine(settings.postgres_dsn_sync, poolclass=NullPool)
         with eng.connect():
             pass
         eng.dispose()
         return True
+    except UnsafeTestDatabase:
+        raise
     except Exception:
         return False
 
