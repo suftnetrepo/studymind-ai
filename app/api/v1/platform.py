@@ -985,8 +985,7 @@ async def _save_summary(
 
 def _summary_payload(row: Optional[PlatformSummary]) -> dict:
     return {
-        "id":         str(row.id) if row else None,
-        "content":    row.content if row else None,
+        **({"id": str(row.id), "content": row.content} if row else {}),
         "summary":    row.content if row else None,
         "topic":      (row.topic or None) if row else None,   # '' → null = all content
         "complexity": row.complexity if row else None,

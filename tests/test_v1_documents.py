@@ -446,7 +446,7 @@ def ai_fakes(monkeypatch):
         return fn
 
     monkeypatch.setattr("app.agents.rag_pipeline.get_pipeline", lambda: Pipeline())
-    monkeypatch.setattr("app.agents.ai_features.generate_quiz", feature([{"question": "Q?"}]))
+    monkeypatch.setattr("app.agents.ai_features.generate_quiz", feature([{"question": "Q?", "correct_answer": "a"}]))
     monkeypatch.setattr("app.agents.ai_features.generate_flashcards", feature([{"front": "A", "back": "B"}]))
     monkeypatch.setattr("app.agents.ai_features.generate_summary", feature(("## Summary", 1)))
     return seen

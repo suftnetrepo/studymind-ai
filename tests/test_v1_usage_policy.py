@@ -272,6 +272,9 @@ class TestPassLimits:
 
         continued = client.post(f"{base}/chat", headers=headers, json={"message": "Continue", "session_id": chat})
         assert continued.status_code == 200 and continued.json()["session_id"] == chat
+        for denied in other_scopes[:2]:
+            assert client.post(f"{base}/chat", headers=denied,
+                               json={"message": "Continue", "session_id": chat}).status_code == 404
         assert client.post(f"{base}/chat", headers=headers,
                            json={"message": "Continue", "session_id": str(uuid.uuid4())}).status_code == 404
 
@@ -281,6 +284,8 @@ class TestPassLimits:
         answers = {"answers": [{"question_id": quiz["questions"][0]["id"], "answer": "a"}]}
         for denied in other_scopes:
             assert client.post(f"{detail}/submit", headers=denied, json=answers).status_code == 404
+        invalid = {"answers": [{"question_id": str(uuid.uuid4()), "answer": "a"}]}
+        assert client.post(f"{detail}/submit", headers=headers, json=invalid).status_code == 422
         graded = client.post(f"{detail}/submit", headers=headers, json=answers)
         assert graded.status_code == 200 and graded.json()["score"] == 100
         assert client.get(detail, headers=headers).json()["questions"][0]["correct_answer"] == "a"
