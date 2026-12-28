@@ -5,6 +5,7 @@ Uses passlib (bcrypt) for passwords and python-jose for JWT.
 from __future__ import annotations
 import hashlib
 import secrets
+from functools import lru_cache
 from datetime import datetime, timedelta, timezone
 
 from jose import JWTError, jwt
@@ -20,7 +21,24 @@ def hash_password(password: str) -> str:
 
 
 def verify_password(plain: str, hashed: str) -> bool:
-    return pwd_context.verify(plain, hashed)
+    """False for a wrong password, and also for a stored value that is not a hash (platform accounts have no usable password)."""
+    try:
+        return pwd_context.verify(plain, hashed)
+    except ValueError:
+        return False
+
+
+@lru_cache(maxsize=1)
+def _dummy_hash() -> str:
+    return pwd_context.hash(secrets.token_urlsafe(16))
+
+
+def verify_login(plain: str, hashed: str | None) -> bool:
+    """Password check that costs the same whether or not the account exists, so timing does not reveal registered emails."""
+    if hashed is None or pwd_context.identify(hashed) is None:
+        verify_password(plain, _dummy_hash())
+        return False
+    return verify_password(plain, hashed)
 
 
 def create_access_token(user_id: str, role: str, email: str) -> str:

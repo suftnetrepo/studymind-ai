@@ -17,7 +17,8 @@ def new_recovery_token() -> tuple[str, str]:
 
 
 def hash_recovery_token(raw: str) -> str:
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    # The prefix keeps this token type separate: a value issued for any other purpose can never match a recovery row.
+    return hashlib.sha256(b"password-recovery:" + raw.encode("utf-8")).hexdigest()
 
 
 def recovery_expiry() -> datetime:
