@@ -48,8 +48,8 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install -y postgresql-16
-          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          sudo apt-get install -y postgresql
+          export PATH="$(pg_config --bindir):$PATH"
           export TEST_POSTGRES_DATA_DIR="$(mktemp -d)"
           initdb -A trust -U sm_test -D "$TEST_POSTGRES_DATA_DIR"
           pg_ctl -D "$TEST_POSTGRES_DATA_DIR" -l "$TEST_POSTGRES_DATA_DIR/server.log" -o '-h 127.0.0.1 -p 55498' start
