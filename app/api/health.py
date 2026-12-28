@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth.dependencies import require_auth
+from app.auth.dependencies import require_admin
 from app.db.engine import get_db
 from app.db.models import ChatMessage, ChatSession, Document, DocumentChunk
 from app.db.schemas import HealthResponse, StatsResponse
@@ -46,33 +46,8 @@ async def health(db: AsyncSession = Depends(get_db)):
     )
 
 
-@router.get("/debug/typesense")
-async def debug_typesense(current_user = Depends(require_auth)):
-    """TEMPORARY — remove once Typesense connectivity on Render is confirmed working."""
-    from app.config import get_settings
-    settings = get_settings()
-    node = settings.get_typesense_node()
-    try:
-        ts = get_typesense_client()
-        result = ts.collections.retrieve()
-        return {
-            "node":        node,
-            "connected":   True,
-            "collections": len(result),
-            "api_key_prefix": settings.typesense_api_key[:8] + "...",
-        }
-    except Exception as e:
-        return {
-            "node":      node,
-            "connected": False,
-            "error":     str(e),
-            "error_type": type(e).__name__,
-            "api_key_prefix": settings.typesense_api_key[:8] + "...",
-        }
-
-
 @router.get("/stats", response_model=StatsResponse)
-async def stats(db: AsyncSession = Depends(get_db)):
+async def stats(db: AsyncSession = Depends(get_db), _admin=Depends(require_admin)):
     total_sessions = (await db.execute(select(func.count()).select_from(ChatSession))).scalar() or 0
     total_messages = (await db.execute(select(func.count()).select_from(ChatMessage))).scalar() or 0
     total_docs     = (await db.execute(select(func.count()).select_from(Document))).scalar() or 0
