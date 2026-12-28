@@ -52,7 +52,10 @@ jobs:
           export PATH="$(pg_config --bindir):$PATH"
           export TEST_POSTGRES_DATA_DIR="$(mktemp -d)"
           initdb -A trust -U sm_test -D "$TEST_POSTGRES_DATA_DIR"
-          pg_ctl -D "$TEST_POSTGRES_DATA_DIR" -l "$TEST_POSTGRES_DATA_DIR/server.log" -o '-h 127.0.0.1 -p 55498' start
+          pg_ctl -D "$TEST_POSTGRES_DATA_DIR" -l "$TEST_POSTGRES_DATA_DIR/server.log" -o "-h 127.0.0.1 -p 55498 -k $TEST_POSTGRES_DATA_DIR" start || {
+            tail -30 "$TEST_POSTGRES_DATA_DIR/server.log"
+            exit 1
+          }
           trap 'pg_ctl -D "$TEST_POSTGRES_DATA_DIR" stop -m fast' EXIT
           createdb -h 127.0.0.1 -p 55498 -U sm_test studymind_test
           export TEST_DATABASE_URL=postgresql://sm_test@127.0.0.1:55498/studymind_test
