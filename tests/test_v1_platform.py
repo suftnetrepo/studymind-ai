@@ -376,7 +376,7 @@ class TestAiEndpoints:
 
         def fake_quiz(**kwargs):
             seen.update(kwargs)
-            return [{"question": "Q?"}]
+            return [{"question": "Q?", "correct_answer": "a"}]
         monkeypatch.setattr("app.agents.ai_features.generate_quiz", fake_quiz)
 
         r = client.post("/api/v1/quiz/generate",
@@ -473,11 +473,12 @@ class TestSessionTokenAuth:
         pc = ready_course(db, key)
         token = make_session(db, key)
         monkeypatch.setattr("app.agents.ai_features.generate_quiz",
-                            lambda **kw: [{"question": "Q?", "module": kw["module_id"]}])
+                            lambda **kw: [{"question": "Q?", "correct_answer": "a"}])
         r = client.post("/api/v1/quiz/generate", headers=auth(token),
                         json={"course_id": "c1", "user_id": "u1", "question_count": 2})
         assert r.status_code == 200
-        assert r.json()["questions"][0]["module"] == str(pc.module_id)
+        assert r.json()["questions"][0]["question"] == "Q?"
+        assert "correct_answer" not in r.json()["questions"][0]
         assert r.json()["course_id"] == "c1"
 
     def test_status_and_usage_tracked(self, client, db):
@@ -558,8 +559,8 @@ class TestApiKeyBackwardCompat:
             def query(self, **kw):
                 return {"answer": "ok", "sources": [], "no_content_found": False}
         monkeypatch.setattr("app.agents.rag_pipeline.get_pipeline", lambda: FakePipeline())
-        monkeypatch.setattr("app.agents.ai_features.generate_quiz", lambda **kw: [{"q": 1}])
-        monkeypatch.setattr("app.agents.ai_features.generate_flashcards", lambda **kw: [{"c": 1}])
+        monkeypatch.setattr("app.agents.ai_features.generate_quiz", lambda **kw: [{"question": "Q?", "correct_answer": "a"}])
+        monkeypatch.setattr("app.agents.ai_features.generate_flashcards", lambda **kw: [{"front": "Q", "back": "A"}])
         monkeypatch.setattr("app.agents.ai_features.generate_summary", lambda **kw: ("## S", 1))
 
         async def fake_index(pc_id, text):
@@ -587,7 +588,11 @@ class TestApiKeyBackwardCompat:
     ])
     def test_complexity_passed_through(self, client, setup, monkeypatch, fn, url):
         seen = {}
-        result = ("## S", 1) if fn == "generate_summary" else [{"x": 1}]
+        result = {
+            "generate_summary": ("## S", 1),
+            "generate_quiz": [{"question": "Q?", "correct_answer": "a"}],
+            "generate_flashcards": [{"front": "Q", "back": "A"}],
+        }[fn]
         monkeypatch.setattr(f"app.agents.ai_features.{fn}", lambda **kw: seen.update(kw) or result)
         r = client.post(url, headers=auth(setup), json={"course_id": "c1", "user_id": "u1", "complexity": "expert"})
         assert r.status_code == 200 and seen["complexity"] == "expert"

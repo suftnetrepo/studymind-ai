@@ -19,10 +19,12 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Literal, Optional
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import delete, distinct, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+from app.db.schemas import QuizSubmitRequest
 from starlette.concurrency import run_in_threadpool
 
 from app.auth.api_key_auth import (
@@ -32,6 +34,7 @@ from app.db.engine import AsyncSessionLocal, get_db
 from app.db.models import (
     ApiKey, ChatMessage, ChatSession, Document, DocumentChunk, Module, ModuleDocument, PlatformCourse,
     PlatformDocument, PlatformSummary, SessionToken, SessionTokenPolicy, User,
+    QuizAttempt, QuizQuestion, FlashcardDeck, Flashcard,
 )
 from app.ingestion.ingestor import get_ingestor
 from app.logging_config import get_logger
@@ -100,7 +103,7 @@ class ChatRequest(BaseModel):
     course_id:  OptionalId = None
     user_id:    OptionalId = None
     message:    str = Field(..., min_length=1, max_length=4000)
-    session_id: Optional[str] = None
+    session_id: Optional[uuid.UUID] = None
     complexity: str = Field(default="normal", pattern=COMPLEXITY_PATTERN)
 
 
@@ -505,15 +508,14 @@ async def _course_module_ids(
 
 
 async def _latest_chat_session(
-    db: AsyncSession, owner_id: uuid.UUID, module_ids: list[uuid.UUID],
+    db: AsyncSession, identity: PlatformIdentity, course_id: str, user_id: str,
+    owner_id: uuid.UUID, module_ids: list[uuid.UUID],
 ) -> Optional[ChatSession]:
     if not module_ids:
         return None
     result = await db.execute(
-        select(ChatSession)
+        _owned_chats(identity, course_id, user_id, owner_id, module_ids)
         .where(
-            ChatSession.user_id   == owner_id,
-            ChatSession.module_id.in_(module_ids),
             ChatSession.is_active == True,  # noqa: E712
         )
         .order_by(ChatSession.updated_at.desc())
@@ -527,7 +529,9 @@ async def _get_or_create_chat_session(
 ) -> ChatSession:
     owner = await _platform_user(db, identity.api_key.platform, course.platform_user_id)
     await _xact_lock(db, f"platform_chat:{owner.id}:{course.module_id}")
-    session = await _latest_chat_session(db, owner.id, [course.module_id])
+    session = await _latest_chat_session(
+        db, identity, course.platform_course_id, course.platform_user_id, owner.id, [course.module_id],
+    )
     if session is None:
         session = ChatSession(
             id=uuid.uuid4(),
@@ -544,6 +548,35 @@ async def _get_or_create_chat_session(
         db.add(session)
         await db.flush()
     return session
+
+
+async def _saved_scope(db, identity, course_id, user_id):
+    course_id, user_id = identity.scope(course_id, user_id)
+    owner = await db.scalar(select(User.id).where(
+        User.email == platform_user_email(identity.api_key.platform, user_id),
+    ))
+    modules = await _course_module_ids(db, identity.api_key.id, course_id, user_id)
+    return course_id, user_id, owner, modules
+
+
+def _owned_records(model, owner, modules):
+    return select(model).where(model.user_id == owner, model.module_id.in_(modules))
+
+
+def _owned_chats(identity, course_id, user_id, owner, modules):
+    return _owned_records(ChatSession, owner, modules).where(
+        ChatSession.session_metadata.contains({
+            "source": "platform", "api_key_id": str(identity.api_key.id),
+            "platform_course_id": course_id, "platform_user_id": user_id,
+        }),
+    )
+
+
+async def _record_or_404(db, query):
+    record = await db.scalar(query)
+    if record is None:
+        raise HTTPException(status_code=404, detail="Record not found")
+    return record
 
 
 async def _recent_turns(db: AsyncSession, session_id: uuid.UUID, turns: int) -> list[dict]:
@@ -696,9 +729,13 @@ async def platform_chat(
     per course + user (see /chat/history), and recent turns are sent as context.
     """
     course  = await _get_ready_course(db, identity, req.course_id, req.user_id)
+    selected = None
+    if req.session_id is not None:
+        scope = await _saved_scope(db, identity, req.course_id, req.user_id)
+        selected = await _record_or_404(db, _owned_chats(identity, *scope).where(ChatSession.id == req.session_id))
     # Pass sessions only: reserves today's allowance first; no-op for every other session
     async with usage.guard(db, identity, "chat", course.platform_course_id):
-        session = await _get_or_create_chat_session(db, identity, course)
+        session = selected or await _get_or_create_chat_session(db, identity, course)
         history = await _recent_turns(db, session.id, CHAT_HISTORY_TURNS)
 
         db.add(ChatMessage(session_id=session.id, role="user", content=req.message))
@@ -756,9 +793,7 @@ async def new_chat_session(
         module_ids = await _course_module_ids(db, identity.api_key.id, course_id, user_id)
         if module_ids:
             result = await db.execute(
-                select(ChatSession).where(
-                    ChatSession.user_id   == owner.id,
-                    ChatSession.module_id.in_(module_ids),
+                    _owned_chats(identity, course_id, user_id, owner.id, module_ids).where(
                     ChatSession.is_active == True,  # noqa: E712
                 )
             )
@@ -790,7 +825,7 @@ async def get_chat_history(
     session = None
     if owner:
         module_ids = await _course_module_ids(db, identity.api_key.id, course_id, user_id)
-        session = await _latest_chat_session(db, owner.id, module_ids)
+        session = await _latest_chat_session(db, identity, course_id, user_id, owner.id, module_ids)
     if session is None:
         return {"session_id": None, "messages": []}
 
@@ -837,7 +872,20 @@ async def platform_generate_quiz(
         except ValueError as e:
             raise HTTPException(status_code=422, detail=str(e))
 
-    return {"course_id": pc.platform_course_id, "questions": questions, "count": len(questions)}
+    owner = await _platform_user(db, identity.api_key.platform, pc.platform_user_id)
+    attempt = QuizAttempt(
+        user_id=owner.id, module_id=pc.module_id, title=pc.course_title[:255],
+        question_type=req.question_type, question_count=len(questions), status="generated",
+        questions=[QuizQuestion(
+            position=index, question=q["question"], options=q.get("options", []),
+            correct_answer=q["correct_answer"], explanation=q.get("explanation") or "",
+        ) for index, q in enumerate(questions, 1)],
+    )
+    db.add(attempt)
+    await db.flush()
+    payload = _quiz_payload(attempt)
+    await db.commit()
+    return {"course_id": pc.platform_course_id, "count": len(questions), **payload}
 
 
 @router.post("/flashcards/generate")
@@ -862,7 +910,18 @@ async def platform_generate_flashcards(
         except ValueError as e:
             raise HTTPException(status_code=422, detail=str(e))
 
-    return {"course_id": pc.platform_course_id, "cards": cards, "count": len(cards)}
+    owner = await _platform_user(db, identity.api_key.platform, pc.platform_user_id)
+    deck = FlashcardDeck(
+        user_id=owner.id, module_id=pc.module_id, title=pc.course_title[:255],
+        card_count=len(cards), mastered_count=0,
+        cards=[Flashcard(position=index, front=c["front"], back=c["back"], status="new")
+               for index, c in enumerate(cards, 1)],
+    )
+    db.add(deck)
+    await db.flush()
+    payload = _deck_payload(deck)
+    await db.commit()
+    return {"course_id": pc.platform_course_id, "count": len(cards), **payload}
 
 
 @router.post("/summarise")
@@ -926,6 +985,8 @@ async def _save_summary(
 
 def _summary_payload(row: Optional[PlatformSummary]) -> dict:
     return {
+        "id":         str(row.id) if row else None,
+        "content":    row.content if row else None,
         "summary":    row.content if row else None,
         "topic":      (row.topic or None) if row else None,   # '' → null = all content
         "complexity": row.complexity if row else None,
@@ -980,6 +1041,170 @@ async def get_summary(
 
 
 # ── Usage (self-service) ───────────────────────────────────────────────────
+
+def _quiz_payload(attempt):
+    submitted = attempt.status == "submitted"
+    return {
+        "id": attempt.id, "title": attempt.title, "status": attempt.status,
+        "created_at": attempt.created_at, "score": attempt.score,
+        "questions": [{
+            "id": q.id, "position": q.position, "question": q.question,
+            "options": [{"id": o["id"], "text": o["text"]} for o in (q.options or [])
+                        if isinstance(o, dict) and "id" in o and "text" in o],
+            **({"correct_answer": q.correct_answer, "explanation": q.explanation,
+                "student_answer": q.student_answer, "is_correct": q.is_correct} if submitted else {}),
+        } for q in attempt.questions],
+    }
+
+
+def _deck_payload(deck):
+    return {
+        "id": deck.id, "title": deck.title, "created_at": deck.created_at,
+        "card_count": deck.card_count,
+        "cards": [{"id": c.id, "position": c.position, "front": c.front, "back": c.back}
+                  for c in deck.cards],
+    }
+
+
+@router.get("/sessions")
+async def saved_chats(course_id: OptionalId = None, user_id: OptionalId = None,
+                      db: AsyncSession = Depends(get_db), identity: PlatformIdentity = Depends(get_platform_identity)):
+    scope = await _saved_scope(db, identity, course_id, user_id)
+    rows = await db.scalars(_owned_chats(identity, *scope).order_by(ChatSession.updated_at.desc(), ChatSession.id))
+    return [_chat_metadata(row) for row in rows]
+
+
+def _chat_metadata(row):
+    return {"id": row.id, "title": row.title, "created_at": row.created_at, "updated_at": row.updated_at}
+
+
+@router.get("/sessions/{record_id}")
+async def saved_chat(record_id: uuid.UUID, course_id: OptionalId = None, user_id: OptionalId = None,
+                     db: AsyncSession = Depends(get_db), identity: PlatformIdentity = Depends(get_platform_identity)):
+    scope = await _saved_scope(db, identity, course_id, user_id)
+    row = await _record_or_404(db, _owned_chats(identity, *scope).where(ChatSession.id == record_id))
+    messages = await db.scalars(select(ChatMessage).where(ChatMessage.session_id == row.id)
+                                .order_by(ChatMessage.created_at, ChatMessage.id))
+    return {**_chat_metadata(row), "messages": [
+        {"id": m.id, "role": m.role, "content": m.content, "sources": m.sources or [],
+         "created_at": m.created_at} for m in messages
+    ]}
+
+
+@router.delete("/sessions/{record_id}", status_code=204)
+async def delete_saved_chat(record_id: uuid.UUID, course_id: OptionalId = None, user_id: OptionalId = None,
+                            db: AsyncSession = Depends(get_db), identity: PlatformIdentity = Depends(get_platform_identity)):
+    scope = await _saved_scope(db, identity, course_id, user_id)
+    row = await _record_or_404(db, _owned_chats(identity, *scope).where(ChatSession.id == record_id))
+    await db.delete(row)
+    await db.commit()
+    return Response(status_code=204)
+
+
+async def _study_records(db, identity, course_id, user_id, model):
+    _, _, owner, modules = await _saved_scope(db, identity, course_id, user_id)
+    return _owned_records(model, owner, modules)
+
+
+@router.get("/quiz/history/list")
+async def quiz_history(course_id: OptionalId = None, user_id: OptionalId = None,
+                       db: AsyncSession = Depends(get_db), identity: PlatformIdentity = Depends(get_platform_identity)):
+    query = await _study_records(db, identity, course_id, user_id, QuizAttempt)
+    rows = await db.scalars(query.order_by(QuizAttempt.created_at.desc(), QuizAttempt.id))
+    return [{"id": row.id, "title": row.title, "status": row.status, "score": row.score,
+             "question_count": row.question_count, "created_at": row.created_at} for row in rows]
+
+
+@router.get("/quiz/{record_id}")
+async def quiz_detail(record_id: uuid.UUID, course_id: OptionalId = None, user_id: OptionalId = None,
+                      db: AsyncSession = Depends(get_db), identity: PlatformIdentity = Depends(get_platform_identity)):
+    query = await _study_records(db, identity, course_id, user_id, QuizAttempt)
+    row = await _record_or_404(db, query.where(QuizAttempt.id == record_id).options(selectinload(QuizAttempt.questions)))
+    return _quiz_payload(row)
+
+
+@router.post("/quiz/{record_id}/submit")
+async def grade_quiz(record_id: uuid.UUID, req: QuizSubmitRequest, course_id: OptionalId = None,
+                     user_id: OptionalId = None, db: AsyncSession = Depends(get_db),
+                     identity: PlatformIdentity = Depends(get_platform_identity)):
+    from app.agents.ai_features import score_quiz
+
+    query = await _study_records(db, identity, course_id, user_id, QuizAttempt)
+    row = await _record_or_404(db, query.where(QuizAttempt.id == record_id)
+                               .options(selectinload(QuizAttempt.questions)).with_for_update())
+    if row.status != "generated":
+        raise HTTPException(status_code=409, detail="Quiz already submitted")
+    answers = {str(answer.question_id): answer.answer for answer in req.answers}
+    if (len(req.answers) != len(row.questions) or
+            answers.keys() != {str(q.id) for q in row.questions} or
+            any(not value.strip() or len(value) > 500 for value in answers.values())):
+        raise HTTPException(status_code=422, detail="Provide one answer per question")
+    row.score, _ = score_quiz(row.questions, answers)
+    row.status = "submitted"
+    row.submitted_at = datetime.now(timezone.utc)
+    payload = {"attempt_id": row.id, "score": row.score, "total": len(row.questions),
+               "correct": sum(bool(q.is_correct) for q in row.questions),
+               "questions": _quiz_payload(row)["questions"]}
+    await db.commit()
+    return payload
+
+
+@router.get("/flashcards")
+async def deck_history(course_id: OptionalId = None, user_id: OptionalId = None,
+                       db: AsyncSession = Depends(get_db), identity: PlatformIdentity = Depends(get_platform_identity)):
+    query = await _study_records(db, identity, course_id, user_id, FlashcardDeck)
+    rows = await db.scalars(query.options(selectinload(FlashcardDeck.cards))
+                             .order_by(FlashcardDeck.created_at.desc(), FlashcardDeck.id))
+    return [_deck_payload(row) for row in rows]
+
+
+@router.get("/flashcards/{record_id}")
+async def deck_detail(record_id: uuid.UUID, course_id: OptionalId = None, user_id: OptionalId = None,
+                      db: AsyncSession = Depends(get_db), identity: PlatformIdentity = Depends(get_platform_identity)):
+    query = await _study_records(db, identity, course_id, user_id, FlashcardDeck)
+    row = await _record_or_404(db, query.where(FlashcardDeck.id == record_id).options(selectinload(FlashcardDeck.cards)))
+    return _deck_payload(row)
+
+
+@router.delete("/flashcards/{record_id}", status_code=204)
+async def delete_deck(record_id: uuid.UUID, course_id: OptionalId = None, user_id: OptionalId = None,
+                      db: AsyncSession = Depends(get_db), identity: PlatformIdentity = Depends(get_platform_identity)):
+    query = await _study_records(db, identity, course_id, user_id, FlashcardDeck)
+    await db.delete(await _record_or_404(db, query.where(FlashcardDeck.id == record_id)))
+    await db.commit()
+    return Response(status_code=204)
+
+
+def _owned_summaries(identity, course_id, user_id):
+    course_id, user_id = identity.scope(course_id, user_id)
+    return select(PlatformSummary).where(
+        PlatformSummary.api_key_id == identity.api_key.id,
+        PlatformSummary.course_id == course_id, PlatformSummary.user_id == user_id,
+    )
+
+
+@router.get("/summarise")
+async def summary_history(course_id: OptionalId = None, user_id: OptionalId = None,
+                          db: AsyncSession = Depends(get_db), identity: PlatformIdentity = Depends(get_platform_identity)):
+    rows = await db.scalars(_owned_summaries(identity, course_id, user_id)
+                            .order_by(PlatformSummary.created_at.desc(), PlatformSummary.id))
+    return [_summary_payload(row) for row in rows]
+
+
+@router.get("/summarise/{record_id}")
+async def summary_detail(record_id: uuid.UUID, course_id: OptionalId = None, user_id: OptionalId = None,
+                         db: AsyncSession = Depends(get_db), identity: PlatformIdentity = Depends(get_platform_identity)):
+    row = await _record_or_404(db, _owned_summaries(identity, course_id, user_id).where(PlatformSummary.id == record_id))
+    return _summary_payload(row)
+
+
+@router.delete("/summarise/{record_id}", status_code=204)
+async def delete_saved_summary(record_id: uuid.UUID, course_id: OptionalId = None, user_id: OptionalId = None,
+                               db: AsyncSession = Depends(get_db), identity: PlatformIdentity = Depends(get_platform_identity)):
+    row = await _record_or_404(db, _owned_summaries(identity, course_id, user_id).where(PlatformSummary.id == record_id))
+    await db.delete(row)
+    await db.commit()
+    return Response(status_code=204)
 
 # Smoke-test/demo courses — excluded from usage stats (list and every count)
 TEST_COURSE_ID_PREFIXES = ("test_", "demo_", "probe_", "react_test_")

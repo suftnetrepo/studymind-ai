@@ -240,6 +240,62 @@ class TestPassLimits:
         assert gen(client, token, "summary").status_code == 429
         assert ask(client, token).status_code == 200             # features are counted separately
 
+    def test_saved_records_and_scope(self, client, api_key, courses, ai, db):
+        base = "/api/v1"
+        token = pass_token(client, api_key)
+        headers = auth(token)
+        other_scopes = [
+            auth(pass_token(client, api_key, course_id="py", policy=None)),
+            auth(pass_token(client, api_key, user_id="other", policy=None)),
+            auth(pass_token(client, make_key(db), policy=None)),
+        ]
+        chat = ask(client, token).json()["session_id"]
+        quiz = gen(client, token, "quiz").json()
+        deck = gen(client, token, "flashcards").json()["id"]
+        summary = gen(client, token, "summary").json()["id"]
+
+        records = [
+            ("sessions", chat, "sessions"),
+            ("quiz", quiz["id"], "quiz/history/list"),
+            ("flashcards", deck, "flashcards"),
+            ("summarise", summary, "summarise"),
+        ]
+        for resource, record, listing in records:
+            detail = f"{base}/{resource}/{record}"
+            assert client.get(detail, headers=headers).status_code == 200
+            assert record in {r["id"] for r in client.get(f"{base}/{listing}", headers=headers).json()}
+            for denied in other_scopes:
+                assert client.get(detail, headers=denied).status_code == 404
+                assert client.get(f"{base}/{listing}", headers=denied).json() == []
+                if resource != "quiz":
+                    assert client.delete(detail, headers=denied).status_code == 404
+
+        continued = client.post(f"{base}/chat", headers=headers, json={"message": "Continue", "session_id": chat})
+        assert continued.status_code == 200 and continued.json()["session_id"] == chat
+        assert client.post(f"{base}/chat", headers=headers,
+                           json={"message": "Continue", "session_id": str(uuid.uuid4())}).status_code == 404
+
+        detail = f"{base}/quiz/{quiz['id']}"
+        assert "correct_answer" not in quiz["questions"][0]
+        assert "correct_answer" not in client.get(detail, headers=headers).json()["questions"][0]
+        answers = {"answers": [{"question_id": quiz["questions"][0]["id"], "answer": "a"}]}
+        for denied in other_scopes:
+            assert client.post(f"{detail}/submit", headers=denied, json=answers).status_code == 404
+        graded = client.post(f"{detail}/submit", headers=headers, json=answers)
+        assert graded.status_code == 200 and graded.json()["score"] == 100
+        assert client.get(detail, headers=headers).json()["questions"][0]["correct_answer"] == "a"
+        assert client.post(f"{detail}/submit", headers=headers, json=answers).status_code == 409
+
+        for resource, record, _ in records:
+            if resource != "quiz":
+                assert client.delete(f"{base}/{resource}/{record}", headers=headers).status_code == 204
+                assert client.get(f"{base}/{resource}/{record}", headers=headers).status_code == 404
+
+        client.post(f"{base}/usage/policy/revoke", headers=auth(api_key),
+                    json={"pass_id": "pass-1", "user_id": "stu_1"})
+        for _, _, listing in records:
+            assert client.get(f"{base}/{listing}", headers=headers).status_code == 403
+
     def test_allowance_shared_across_courses_tokens_and_tabs(self, client, api_key, courses, ai, limits):
         limits(pass_daily_chat=6)
         js_a, js_b = pass_token(client, api_key, course_id="js"), pass_token(client, api_key, course_id="js")
@@ -277,6 +333,8 @@ class TestPolicyLifecycle:
         r = ask(client, token)
         assert r.status_code == 403 and r.json()["code"] == "policy_expired"
         assert client.get("/api/v1/chat/history", headers=auth(token)).status_code == 403   # token unusable
+        for path in ("sessions", "quiz/history/list", "flashcards", "summarise"):
+            assert client.get(f"/api/v1/{path}", headers=auth(token)).status_code == 403
         r = mint(client, api_key, policy={"type": usage.PASS_TYPE, "pass_id": "pass-1",
                                           "expires_at": (later - timedelta(days=1)).isoformat()})
         assert r.status_code == 403 and r.json()["code"] == "policy_expired"
