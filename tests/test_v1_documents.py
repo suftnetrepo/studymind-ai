@@ -30,12 +30,19 @@ settings = get_settings()
 
 
 def _db_available() -> bool:
+    from os import environ
+    from tests.db_safety import UnsafeTestDatabase
+
+    if not environ.get("TEST_DATABASE_URL"):
+        return False
     try:
         eng = create_engine(settings.postgres_dsn_sync, poolclass=NullPool)
         with eng.connect():
             pass
         eng.dispose()
         return True
+    except UnsafeTestDatabase:
+        raise
     except Exception:
         return False
 
@@ -496,3 +503,31 @@ class TestUploadOnlyCourse:
         r = client.post("/api/v1/chat", headers=auth(api_key),
                         json={"course_id": "c1", "user_id": "tutor_1", "message": "hi"})
         assert r.status_code == 400 and "not_found" in r.json()["detail"]
+
+
+def test_cached_quiz_browser_requires_refresh_before_charge(client, api_key, fakes, ai_fakes):
+    token = session_token(client, api_key, user_id="learner", role="student")
+    headers = {**auth(token), "Origin": "https://learnify.test"}
+    response = client.post("/api/v1/quiz/generate", headers=headers, json={})
+    assert response.status_code == 409 and "Refresh" in response.json()["detail"]
+    assert "correct_answer" not in response.text
+
+
+def test_interrupted_registration_reclaims_same_document(client, db, api_key, fakes, monkeypatch):
+    async def interrupted(*args):
+        pass
+
+    body = dict(INGEST, course_id="restart", user_id="one")
+    with monkeypatch.context() as patch:
+        patch.setattr(v1_platform, "index_course_content", interrupted)
+        client.post("/api/v1/courses/ingest", headers=auth(api_key), json=body)
+    module = db.scalars(select(Module)).one()
+    claim = v1_platform._claim(module)
+    v1_platform._set_claim(module, {**claim, "until": 0})
+    db.commit()
+    params = dict(course_id="restart", user_id="one")
+    assert client.get("/api/v1/courses/status", headers=auth(api_key), params=params).json()["status"] == "failed"
+    for _ in range(3):
+        client.post("/api/v1/courses/ingest", headers=auth(api_key), json=body)
+    assert [c["document_id"] for c in fakes.ingestor.calls] == [claim["document"]]
+    assert client.get("/api/v1/courses/status", headers=auth(api_key), params=params).json()["status"] == "ready"

@@ -19,12 +19,12 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Literal, Optional
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import delete, distinct, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
-from app.db.schemas import QuizSubmitRequest
+from sqlalchemy import update
 from starlette.concurrency import run_in_threadpool
 
 from app.auth.api_key_auth import (
@@ -110,6 +110,17 @@ class ChatRequest(BaseModel):
 class NewChatRequest(BaseModel):
     course_id: OptionalId = None
     user_id:   OptionalId = None
+
+
+class PlatformAnswer(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    question_id: uuid.UUID
+    answer: str = Field(strict=True, min_length=1, max_length=500)
+
+
+class QuizSubmitRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    answers: list[PlatformAnswer] = Field(min_length=1, max_length=20)
 
 
 class QuizRequest(BaseModel):
@@ -271,6 +282,7 @@ async def get_or_create_module(
     user_id:     str,
     title:       Optional[str] = None,
     description: Optional[str] = None,
+    *, defer_commit: bool = False,
 ) -> tuple[PlatformCourse, Module]:
     """
     Find or create this user's PlatformCourse and the course's shared Module.
@@ -328,7 +340,10 @@ async def get_or_create_module(
             platform_course.course_title       = title
             platform_course.course_description = description
 
-    await db.commit()
+    if defer_commit:
+        await db.flush()
+    else:
+        await db.commit()
     return platform_course, module
 
 
@@ -395,90 +410,100 @@ async def _latest_course_content(db: AsyncSession, module_id: uuid.UUID) -> Opti
     return (row[0], row[1]) if row else None
 
 
+# The existing module is unique per integration/course. Its durable claim stores
+# only a digest, a stable document id and a deadline, never the course text.
+CLAIM_SECONDS = 120
+
+
+def _claim(module):
+    return (module.module_metadata or {}).get("course_index", {}) if module else {}
+
+
+def _set_claim(module, claim):
+    metadata = dict(module.module_metadata or {})
+    metadata["course_index"] = claim
+    module.module_metadata = metadata
+
+
+async def _worker_lock(db, module_id):
+    # Different from the short registration lock: students can join during embedding.
+    return await db.scalar(text("SELECT pg_try_advisory_xact_lock(hashtext(:key))"),
+                           {"key": f"course_worker:{module_id}"})
+
+
+async def _finish(db, module, pc, digest, result):
+    await _xact_lock(db, f"platform_course:{pc.api_key_id}:{pc.platform_course_id}")
+    await db.refresh(module)
+    claim = _claim(module)
+    if claim.get("digest") != digest or not claim.get("active"):
+        raise RuntimeError("Index claim superseded")
+    ready = result["status"] == "indexed"
+    _set_claim(module, {**claim, "active": False})
+    await db.execute(update(PlatformCourse).where(
+        PlatformCourse.api_key_id == pc.api_key_id,
+        PlatformCourse.platform_course_id == pc.platform_course_id,
+        PlatformCourse.module_id == module.id,
+        PlatformCourse.status == "indexing",
+    ).values(status="ready" if ready else "failed",
+             indexed_at=datetime.now(timezone.utc) if ready else None,
+             chunk_count=result.get("chunk_count", 0) if ready else 0,
+             error_message=None if ready else result.get("error", "Indexing interrupted")))
+    await db.commit()
+
+
 async def index_course_content(platform_course_id: uuid.UUID, course_text: str) -> None:
-    """
-    Background task: index course text into the course's module.
-    Uses its own DB session — the request session is closed by the time this runs.
-    Re-ingesting replaces the previous version's chunks (MOD-04 versioning).
-    """
+    digest = content_hash(course_text)
     async with AsyncSessionLocal() as db:
         pc = await db.get(PlatformCourse, platform_course_id)
-        if not pc or not pc.module_id:
+        if not pc or not pc.module_id or not await _worker_lock(db, pc.module_id):
             return
         module = await db.get(Module, pc.module_id)
-        if not module:
-            pc.status        = "failed"
-            pc.error_message = "Module missing"
-            await db.commit()
+        claim = _claim(module)
+        if not claim.get("active") or claim["digest"] != digest:
             return
-
+        # The transaction lock fences live workers even after the queue deadline.
+        # A dead connection releases it. Retry reuses the document/chunk IDs.
+        prev = await _latest_course_content(db, module.id)
+        version = prev[0].version + 1 if prev else 1
+        content = course_text.encode("utf-8")
+        doc = Document(id=uuid.UUID(claim["document"]), owner_id=module.owner_id,
+                       filename=COURSE_CONTENT_FILENAME, file_type="txt",
+                       file_size_bytes=len(content), visibility="class", status="pending",
+                       doc_metadata={"source": "platform", "platform_course_id": pc.platform_course_id,
+                                     "content_hash": digest})
         try:
-            prev        = await _latest_course_content(db, module.id)
-            new_version = prev[0].version + 1 if prev else 1
-
-            content = course_text.encode("utf-8")
-            doc = Document(
-                id=uuid.uuid4(),
-                owner_id=module.owner_id,
-                filename=COURSE_CONTENT_FILENAME,
-                file_type="txt",
-                file_size_bytes=len(content),
-                visibility="class",
-                status="pending",
-                doc_metadata={
-                    "source":             "platform",
-                    "platform_course_id": pc.platform_course_id,
-                    "content_hash":       content_hash(course_text),
-                },
-            )
             db.add(doc)
-            await db.commit()
-
-            # Index the new version BEFORE retiring the old one — the module is shared, so
-            # other users keep getting answers from the old content until the new one is live
-            result = await ingest_into_module(db, module, doc, content, new_version)
-
-            if result["status"] == "indexed":
-                db.add(ModuleDocument(
-                    id=uuid.uuid4(),
-                    module_id=module.id,
-                    document_id=doc.id,
-                    uploaded_by=module.owner_id,
-                    version=new_version,
-                    is_latest=True,
-                    visibility="class",
-                ))
-                if prev:
-                    prev_md, prev_doc = prev
-                    prev_md.is_latest = False
-                    await run_in_threadpool(
-                        delete_document_chunks, get_typesense_client(), str(prev_doc.id),
-                    )
-                pc.status        = "ready"
-                pc.indexed_at    = datetime.now(timezone.utc)
-                pc.chunk_count   = result["chunk_count"]
-                pc.error_message = None
-            else:
-                pc.status        = "failed"
-                pc.error_message = result["error"]
-            await db.commit()
-
-            log.info(
-                "platform_course_indexed",
-                platform_course_id=str(pc.id),
-                status=pc.status,
-                chunks=result["chunk_count"],
-                version=new_version,
-            )
-
-        except Exception as exc:
-            log.error("platform_course_index_failed", platform_course_id=str(platform_course_id), error=str(exc))
+            await db.flush()
+            result = await ingest_into_module(db, module, doc, content, version)
+            if result["status"] != "indexed":
+                await db.delete(doc)
+                await _finish(db, module, pc, digest, result)
+                return
+            db.add(ModuleDocument(id=uuid.uuid4(), module_id=module.id, document_id=doc.id,
+                                  uploaded_by=module.owner_id, version=version, is_latest=True,
+                                  visibility="class"))
+            if prev:
+                prev[0].is_latest = False
+                await run_in_threadpool(delete_document_chunks, get_typesense_client(), str(prev[1].id))
+            await _finish(db, module, pc, digest, result)
+        except Exception:
             await db.rollback()
-            pc = await db.get(PlatformCourse, platform_course_id)
-            if pc:
-                pc.status        = "failed"
-                pc.error_message = str(exc)[:1000]
-                await db.commit()
+            log.error("platform_course_index_failed", platform_course_id=str(platform_course_id))
+            # No ownership after rollback. Only an expired, unlocked claim may
+            # be reclaimed by a subsequent status check or ingest request.
+
+
+async def _recover_abandoned(db, pc):
+    if pc.status != "indexing" or not pc.module_id:
+        return
+    module = await db.get(Module, pc.module_id)
+    claim = _claim(module)
+    if claim.get("active") and claim["until"] <= datetime.now(timezone.utc).timestamp():
+        if await _worker_lock(db, module.id):
+            await db.refresh(module)
+            if _claim(module) == claim:
+                await _finish(db, module, pc, claim["digest"], {"status": "failed"})
+                await db.refresh(pc)
 
 
 # ── Platform chat persistence ──────────────────────────────────────────────
@@ -595,6 +620,7 @@ async def _recent_turns(db: AsyncSession, session_id: uuid.UUID, turns: int) -> 
 @router.post("/auth/session", status_code=201)
 async def create_session(
     req:     CreateSessionRequest,
+    http_response: Response,
     db:      AsyncSession = Depends(get_db),
     api_key: ApiKey = Depends(get_api_key),  # API key only — session tokens can't mint tokens
 ):
@@ -632,6 +658,7 @@ async def create_session(
         db.add(SessionTokenPolicy(session_token_id=token_id, policy_id=policy.id))
     await db.commit()
 
+    http_response.headers["X-Quiz-Contract"] = "server-grade-v1"
     response = {
         "session_token": full_token,
         "expires_in":    req.expires_in,
@@ -660,12 +687,27 @@ async def ingest_course(
     """
     course_id, user_id = identity.scope(req.course_id, req.user_id)
     platform_course, module = await get_or_create_module(
-        db, identity.api_key, course_id, user_id, req.title, req.description,
+        db, identity.api_key, course_id, user_id, req.title, req.description, defer_commit=True,
     )
 
     # The module is shared by the whole course: if another user already indexed identical
     # content, this user is ready immediately — no re-embedding
     course_text = build_course_text(req)
+    digest = content_hash(course_text)
+    claim = _claim(module)
+    now = datetime.now(timezone.utc).timestamp()
+    if claim.get("active"):
+        expired = claim["until"] <= now and await _worker_lock(db, module.id)
+        if not expired:
+            if claim["digest"] != digest:
+                raise HTTPException(status_code=409, detail="A different course version is being prepared")
+            platform_course.status = "indexing"
+            await db.commit()
+            return {"module_id": str(module.id), "course_id": course_id,
+                    "status": "indexing", "message": "Joined course preparation."}
+        if claim["digest"] != digest:
+            await _finish(db, module, platform_course, claim["digest"], {"status": "failed"})
+            raise HTTPException(status_code=409, detail="Previous version expired. Retry preparation.")
     latest      = await _latest_course_content(db, module.id)
     if latest:
         _, latest_doc = latest
@@ -683,7 +725,15 @@ async def ingest_course(
                 "message":   "Course content already indexed.",
             }
 
+    # A failed worker may have written search chunks before rollback.
+    # Never remove a committed version here. The registration lock serializes cleanup.
+    if claim and claim["digest"] != digest and not await db.get(Document, uuid.UUID(claim["document"])):
+        await run_in_threadpool(delete_document_chunks, get_typesense_client(), claim["document"])
+    document = (claim["document"] if claim.get("digest") == digest else str(uuid.uuid4()))
+    _set_claim(module, {"active": True, "digest": digest, "document": document,
+                        "until": now + CLAIM_SECONDS})
     platform_course.status = "indexing"
+    platform_course.error_message = None
     await db.commit()
 
     background_tasks.add_task(index_course_content, platform_course.id, course_text)
@@ -709,12 +759,13 @@ async def get_course_status(
     if not pc:
         return {"status": "not_found", "message": "Course not ingested yet"}
 
+    await _recover_abandoned(db, pc)
     return {
         "status":      pc.status,
         "module_id":   str(pc.module_id) if pc.module_id else None,
         "chunk_count": pc.chunk_count,
         "indexed_at":  pc.indexed_at.isoformat() if pc.indexed_at else None,
-        "error":       pc.error_message if pc.status == "failed" else None,
+        "error":       "Course preparation failed. Retry." if pc.status == "failed" else None,
     }
 
 
@@ -851,10 +902,14 @@ async def get_chat_history(
 @router.post("/quiz/generate")
 async def platform_generate_quiz(
     req:      QuizRequest,
+    origin: Optional[str] = Header(default=None),
+    quiz_contract: Optional[str] = Header(default=None, alias="X-Quiz-Contract"),
     db:       AsyncSession = Depends(get_db),
     identity: PlatformIdentity = Depends(get_platform_identity),
 ):
-    """Generate a quiz for a platform course."""
+    """Reject cached browser clients before reserving usage. Origin is not authentication."""
+    if origin and quiz_contract != "server-grade-v1":
+        raise HTTPException(status_code=409, detail="Quiz updated. Refresh the course page to continue.")
     pc = await _get_ready_course(db, identity, req.course_id, req.user_id)
 
     from app.agents.ai_features import generate_quiz
@@ -1134,6 +1189,15 @@ async def grade_quiz(record_id: uuid.UUID, req: QuizSubmitRequest, course_id: Op
     if row.status != "generated":
         raise HTTPException(status_code=409, detail="Quiz already submitted")
     answers = {str(answer.question_id): answer.answer for answer in req.answers}
+    for question in row.questions:
+        value = answers.get(str(question.id), "")
+        if not value.strip() or any(ord(c) < 32 and c not in "\n\t" for c in value):
+            raise HTTPException(status_code=422, detail="Invalid answer")
+        if row.question_type != "short_answer":
+            choices = {o["id"] for o in (question.options or [])
+                       if isinstance(o, dict) and isinstance(o.get("id"), str)}
+            if value not in choices:
+                raise HTTPException(status_code=422, detail="Choose a listed option")
     if (len(req.answers) != len(row.questions) or
             answers.keys() != {str(q.id) for q in row.questions} or
             any(not value.strip() or len(value) > 500 for value in answers.values())):

@@ -301,9 +301,9 @@ class TestIngest:
         first  = client.post("/api/v1/courses/ingest", json=INGEST_BODY, headers=auth(full_key))
         second = client.post("/api/v1/courses/ingest",
                              json={**INGEST_BODY, "title": "Python 101"}, headers=auth(full_key))
-        assert first.json()["module_id"] == second.json()["module_id"]
+        assert first.status_code == 202 and second.status_code == 409
         assert len(db.of(PlatformCourse)) == 1 and len(db.of(Module)) == 1
-        assert db.of(Module)[0].title == "Python 101"
+        assert len(self.index_calls) == 1
 
     def test_courses_isolated_per_api_key(self, client, db):
         key_a, _ = make_key(db)

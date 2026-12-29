@@ -102,8 +102,8 @@ def upsert_chunks(client: typesense.Client, chunks: list[dict]) -> None:
         chunks, {"action": "upsert"}
     )
     errors = [r for r in result if not r.get("success")]
-    if errors:
-        log.warning("typesense_upsert_errors", count=len(errors), sample=errors[:3])
+    if errors or len(result) != len(chunks):
+        raise RuntimeError("Incomplete search index write")
     log.info("typesense_upsert_ok", count=len(chunks) - len(errors))
 
 

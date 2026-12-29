@@ -166,6 +166,7 @@ class TestUnrestrictedSessions:
     def test_legacy_session_response_shape_unchanged(self, client, api_key, courses):
         r = mint(client, api_key, policy=None)
         assert r.status_code == 201
+        assert r.headers["X-Quiz-Contract"] == "server-grade-v1"
         assert set(r.json()) == {"session_token", "expires_in", "expires_at", "course_id", "user_id", "course_status"}
         assert r.json()["expires_in"] == 3600
 
@@ -286,6 +287,14 @@ class TestPassLimits:
             assert client.post(f"{detail}/submit", headers=denied, json=answers).status_code == 404
         invalid = {"answers": [{"question_id": str(uuid.uuid4()), "answer": "a"}]}
         assert client.post(f"{detail}/submit", headers=headers, json=invalid).status_code == 422
+        entry = answers["answers"][0]
+        for bad in ([], [entry, entry], [entry, *invalid["answers"]],
+                    [{**entry, "score": 100}], *[[{**entry, "answer": value}]
+                    for value in ("b", " a ", "", None, 7, False, {}, [], "a"*501)]):
+            rejected = client.post(f"{detail}/submit", headers=headers, json={"answers": bad})
+            assert rejected.status_code == 422
+            assert "correct_answer" not in rejected.text
+        assert "correct_answer" not in client.get(detail, headers=headers).text
         graded = client.post(f"{detail}/submit", headers=headers, json=answers)
         assert graded.status_code == 200 and graded.json()["score"] == 100
         assert client.get(detail, headers=headers).json()["questions"][0]["correct_answer"] == "a"
