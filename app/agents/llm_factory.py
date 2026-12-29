@@ -17,8 +17,8 @@ from app.logging_config import get_logger
 log = get_logger(__name__)
 
 
-@lru_cache(maxsize=1)
-def get_llm() -> OpenAI:
+@lru_cache(maxsize=2)
+def get_llm(*, single_attempt=False) -> OpenAI:
     s = get_settings()
     log.info("llm_init", model=s.openai_chat_model)
     return OpenAI(
@@ -26,7 +26,7 @@ def get_llm() -> OpenAI:
         api_key=s.openai_api_key,
         temperature=0.1,
         max_tokens=2048,
-        max_retries=s.openai_llm_max_retries,
+        max_retries=0 if single_attempt else s.openai_llm_max_retries,
         timeout=s.openai_timeout_seconds,
     )
 

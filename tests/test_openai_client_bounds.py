@@ -27,3 +27,9 @@ def test_bounds_are_applied_to_both_clients(monkeypatch):
     assert (llm.max_retries, llm.timeout) == (1, 20.0)
     assert (emb.max_retries, emb.timeout) == (0, 20.0)
     assert llm.max_tokens == 2048          # output cap used by the cost reservation must not change
+
+
+def test_keyed_client_does_not_retry_or_change_shared_defaults(monkeypatch):
+    monkeypatch.setattr(get_settings(), "openai_llm_max_retries", 3)
+    assert llm_factory.get_llm(single_attempt=True).max_retries == 0
+    assert llm_factory.get_llm().max_retries == 3

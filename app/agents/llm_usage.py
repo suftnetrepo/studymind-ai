@@ -52,3 +52,16 @@ def capture() -> Iterator[list[dict]]:
         yield sink
     finally:
         _capture.reset(token)
+
+
+# Request-local, including the model worker thread. Never mutate a shared client.
+single_attempt = contextvars.ContextVar("single_attempt", default=False)
+
+
+@contextmanager
+def generation_attempt(keyed: bool):
+    token = single_attempt.set(keyed)
+    try:
+        yield
+    finally:
+        single_attempt.reset(token)

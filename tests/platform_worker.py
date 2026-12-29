@@ -26,6 +26,7 @@ def main():
     ingestor._chunk_text = lambda text, *_: [SimpleNamespace(get_content=lambda: text, metadata={})]
     if not real:
         ingestor.upsert_chunks = lambda *_: None
+        platform.verify_course_chunks = lambda *_: None
         platform.delete_document_chunks = lambda *_: None
     original = ingestor.DocumentIngestor.ingest
 

@@ -14,6 +14,7 @@ uploads reach every student and chat/quiz/flashcards/summary reuse the module-sc
 from __future__ import annotations
 
 import hashlib
+import json
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -32,13 +33,13 @@ from app.auth.api_key_auth import (
 )
 from app.db.engine import AsyncSessionLocal, get_db
 from app.db.models import (
-    ApiKey, ChatMessage, ChatSession, Document, DocumentChunk, Module, ModuleDocument, PlatformCourse,
+    PlatformGeneration, UsageEvent, ApiKey, ChatMessage, ChatSession, Document, DocumentChunk, Module, ModuleDocument, PlatformCourse,
     PlatformDocument, PlatformSummary, SessionToken, SessionTokenPolicy, User,
     QuizAttempt, QuizQuestion, FlashcardDeck, Flashcard,
 )
 from app.ingestion.ingestor import get_ingestor
 from app.logging_config import get_logger
-from app.retrieval.typesense_client import delete_document_chunks, get_typesense_client
+from app.retrieval.typesense_client import delete_document_chunks, get_typesense_client, verify_course_chunks
 from app.usage import policy as usage
 
 log = get_logger(__name__)
@@ -100,6 +101,7 @@ class IngestCourseRequest(BaseModel):
 
 
 class ChatRequest(BaseModel):
+    operation_id: Optional[uuid.UUID] = None
     course_id:  OptionalId = None
     user_id:    OptionalId = None
     message:    str = Field(..., min_length=1, max_length=4000)
@@ -124,6 +126,7 @@ class QuizSubmitRequest(BaseModel):
 
 
 class QuizRequest(BaseModel):
+    operation_id: Optional[uuid.UUID] = None
     course_id:      OptionalId = None
     user_id:        OptionalId = None
     question_count: int = Field(default=5, ge=1, le=20)
@@ -133,6 +136,7 @@ class QuizRequest(BaseModel):
 
 
 class FlashcardsRequest(BaseModel):
+    operation_id: Optional[uuid.UUID] = None
     course_id: OptionalId = None
     user_id:   OptionalId = None
     max_cards: int = Field(default=20, ge=5, le=50)
@@ -141,6 +145,7 @@ class FlashcardsRequest(BaseModel):
 
 
 class SummaryRequest(BaseModel):
+    operation_id: Optional[uuid.UUID] = None
     course_id: OptionalId = None
     user_id:   OptionalId = None
     topic:     Optional[str] = None
@@ -203,6 +208,8 @@ async def _get_ready_course(
     """
     course_id, user_id = identity.scope(course_id, user_id)
     pc = await _find_platform_course(db, identity.api_key.id, course_id, user_id)
+    if pc and pc.module_id:
+        await _require_complete(db, pc.module_id)
     if pc and pc.status == "ready" and pc.module_id:
         return ReadyCourse(course_id, user_id, pc.module_id, pc.course_title)
 
@@ -218,6 +225,7 @@ async def _get_ready_course(
     )
     ready_doc = doc_result.scalars().first()
     if ready_doc:
+        await _require_complete(db, ready_doc.module_id)
         title = pc.course_title if pc else f"Course {course_id}"
         return ReadyCourse(course_id, user_id, ready_doc.module_id, title)
 
@@ -419,6 +427,12 @@ def _claim(module):
     return (module.module_metadata or {}).get("course_index", {}) if module else {}
 
 
+async def _require_complete(db, module_id):
+    claim = _claim(await db.get(Module, module_id))
+    if claim.get("active") or claim.get("failed"):
+        raise HTTPException(409, "Course preparation incomplete")
+
+
 def _set_claim(module, claim):
     metadata = dict(module.module_metadata or {})
     metadata["course_index"] = claim
@@ -438,7 +452,7 @@ async def _finish(db, module, pc, digest, result):
     if claim.get("digest") != digest or not claim.get("active"):
         raise RuntimeError("Index claim superseded")
     ready = result["status"] == "indexed"
-    _set_claim(module, {**claim, "active": False})
+    _set_claim(module, {**claim, "active": False, "failed": not ready})
     await db.execute(update(PlatformCourse).where(
         PlatformCourse.api_key_id == pc.api_key_id,
         PlatformCourse.platform_course_id == pc.platform_course_id,
@@ -479,6 +493,8 @@ async def index_course_content(platform_course_id: uuid.UUID, course_text: str) 
                 await db.delete(doc)
                 await _finish(db, module, pc, digest, result)
                 return
+            await run_in_threadpool(verify_course_chunks, get_typesense_client(), str(module.id),
+                                    str(doc.id), {c["typesense_id"] for c in result["chunks"]})
             db.add(ModuleDocument(id=uuid.uuid4(), module_id=module.id, document_id=doc.id,
                                   uploaded_by=module.owner_id, version=version, is_latest=True,
                                   visibility="class"))
@@ -658,6 +674,7 @@ async def create_session(
         db.add(SessionTokenPolicy(session_token_id=token_id, policy_id=policy.id))
     await db.commit()
 
+    http_response.headers["X-Generation-Contract"] = "operation-v1"
     http_response.headers["X-Quiz-Contract"] = "server-grade-v1"
     response = {
         "session_token": full_token,
@@ -709,7 +726,7 @@ async def ingest_course(
             await _finish(db, module, platform_course, claim["digest"], {"status": "failed"})
             raise HTTPException(status_code=409, detail="Previous version expired. Retry preparation.")
     latest      = await _latest_course_content(db, module.id)
-    if latest:
+    if latest and not claim.get("failed") and not claim.get("active"):
         _, latest_doc = latest
         same = (latest_doc.doc_metadata or {}).get("content_hash") == content_hash(course_text)
         if same and latest_doc.status == "indexed":
@@ -732,6 +749,13 @@ async def ingest_course(
     document = (claim["document"] if claim.get("digest") == digest else str(uuid.uuid4()))
     _set_claim(module, {"active": True, "digest": digest, "document": document,
                         "until": now + CLAIM_SECONDS})
+    # All previously ready students share the index, including during replacement.
+    if latest:
+        await db.execute(update(PlatformCourse).where(
+            PlatformCourse.module_id == module.id, PlatformCourse.api_key_id == identity.api_key.id,
+            PlatformCourse.platform_course_id == course_id,
+            PlatformCourse.status.in_(["ready", "failed"]),
+        ).values(status="indexing", error_message=None))
     platform_course.status = "indexing"
     platform_course.error_message = None
     await db.commit()
@@ -769,9 +793,32 @@ async def get_course_status(
     }
 
 
+async def _generation(db, identity, course, feature, req, key):
+    if req.operation_id is not None and key != req.operation_id:
+        raise HTTPException(409, "Missing or mismatched operation header")
+    if key is None:
+        return None  # pre-contract integrations
+    scope = content_hash(json.dumps([str(identity.api_key.id), course.platform_course_id,
+                                     course.platform_user_id, str(key)]))
+    fingerprint = content_hash(json.dumps([feature, req.model_dump(mode="json", exclude={"operation_id"})], sort_keys=True))
+    # Held until reserve commits both the fence and event (or an unrestricted fence).
+    await _xact_lock(db, "generation:" + scope)
+    previous = await db.get(PlatformGeneration, scope)
+    if previous is None:
+        return PlatformGeneration(scope_key=scope, fingerprint=fingerprint, feature=feature)
+    if previous.fingerprint != fingerprint:
+        raise HTTPException(409, "Operation identifier already used for different input")
+    event = await db.get(UsageEvent, previous.event_id) if previous.event_id else None
+    settled = not previous.event_id or (event and event.status == "committed")
+    # Never replay stored content: records might have been deleted or superseded.
+    state = "saved" if previous.result_id and settled else "uncertain"
+    raise HTTPException(409, {"state": state, "operation_id": str(key)})
+
+
 @router.post("/chat")
 async def platform_chat(
     req:      ChatRequest,
+    idempotency_key: Optional[uuid.UUID] = Header(default=None),
     db:       AsyncSession = Depends(get_db),
     identity: PlatformIdentity = Depends(get_platform_identity),
 ):
@@ -785,7 +832,8 @@ async def platform_chat(
         scope = await _saved_scope(db, identity, req.course_id, req.user_id)
         selected = await _record_or_404(db, _owned_chats(identity, *scope).where(ChatSession.id == req.session_id))
     # Pass sessions only: reserves today's allowance first; no-op for every other session
-    async with usage.guard(db, identity, "chat", course.platform_course_id):
+    operation = await _generation(db, identity, course, "chat", req, idempotency_key)
+    async with usage.guard(db, identity, "chat", course.platform_course_id, operation=operation):
         session = selected or await _get_or_create_chat_session(db, identity, course)
         history = await _recent_turns(db, session.id, CHAT_HISTORY_TURNS)
 
@@ -813,6 +861,8 @@ async def platform_chat(
         token_count=result.get("token_count"),
     ))
     session.updated_at = datetime.now(timezone.utc)
+    if operation is not None:
+        operation.result_id = session.id
     await db.commit()
 
     return {
@@ -904,6 +954,7 @@ async def platform_generate_quiz(
     req:      QuizRequest,
     origin: Optional[str] = Header(default=None),
     quiz_contract: Optional[str] = Header(default=None, alias="X-Quiz-Contract"),
+    idempotency_key: Optional[uuid.UUID] = Header(default=None),
     db:       AsyncSession = Depends(get_db),
     identity: PlatformIdentity = Depends(get_platform_identity),
 ):
@@ -913,7 +964,8 @@ async def platform_generate_quiz(
     pc = await _get_ready_course(db, identity, req.course_id, req.user_id)
 
     from app.agents.ai_features import generate_quiz
-    async with usage.guard(db, identity, "quiz", pc.platform_course_id, topic=req.topic):
+    operation = await _generation(db, identity, pc, "quiz", req, idempotency_key)
+    async with usage.guard(db, identity, "quiz", pc.platform_course_id, topic=req.topic, operation=operation):
         try:
             questions = await run_in_threadpool(
                 generate_quiz,
@@ -939,6 +991,8 @@ async def platform_generate_quiz(
     db.add(attempt)
     await db.flush()
     payload = _quiz_payload(attempt)
+    if operation is not None:
+        operation.result_id = attempt.id
     await db.commit()
     return {"course_id": pc.platform_course_id, "count": len(questions), **payload}
 
@@ -946,6 +1000,7 @@ async def platform_generate_quiz(
 @router.post("/flashcards/generate")
 async def platform_generate_flashcards(
     req:      FlashcardsRequest,
+    idempotency_key: Optional[uuid.UUID] = Header(default=None),
     db:       AsyncSession = Depends(get_db),
     identity: PlatformIdentity = Depends(get_platform_identity),
 ):
@@ -953,7 +1008,8 @@ async def platform_generate_flashcards(
     pc = await _get_ready_course(db, identity, req.course_id, req.user_id)
 
     from app.agents.ai_features import generate_flashcards
-    async with usage.guard(db, identity, "flashcards", pc.platform_course_id, topic=req.topic):
+    operation = await _generation(db, identity, pc, "flashcards", req, idempotency_key)
+    async with usage.guard(db, identity, "flashcards", pc.platform_course_id, topic=req.topic, operation=operation):
         try:
             cards = await run_in_threadpool(
                 generate_flashcards,
@@ -975,6 +1031,8 @@ async def platform_generate_flashcards(
     db.add(deck)
     await db.flush()
     payload = _deck_payload(deck)
+    if operation is not None:
+        operation.result_id = deck.id
     await db.commit()
     return {"course_id": pc.platform_course_id, "count": len(cards), **payload}
 
@@ -982,6 +1040,7 @@ async def platform_generate_flashcards(
 @router.post("/summarise")
 async def platform_summarise(
     req:      SummaryRequest,
+    idempotency_key: Optional[uuid.UUID] = Header(default=None),
     db:       AsyncSession = Depends(get_db),
     identity: PlatformIdentity = Depends(get_platform_identity),
 ):
@@ -992,7 +1051,8 @@ async def platform_summarise(
     pc = await _get_ready_course(db, identity, req.course_id, req.user_id)
 
     from app.agents.ai_features import generate_summary
-    async with usage.guard(db, identity, "summary", pc.platform_course_id, topic=req.topic):
+    operation = await _generation(db, identity, pc, "summary", req, idempotency_key)
+    async with usage.guard(db, identity, "summary", pc.platform_course_id, topic=req.topic, operation=operation):
         try:
             summary, _chunk_count = await run_in_threadpool(
                 generate_summary,
@@ -1004,13 +1064,13 @@ async def platform_summarise(
         except ValueError as e:
             raise HTTPException(status_code=422, detail=str(e))
 
-    saved = await _save_summary(db, identity, pc, (req.topic or "").strip(), req.complexity, summary)
+    saved = await _save_summary(db, identity, pc, (req.topic or "").strip(), req.complexity, summary, operation)
     return {"course_id": pc.platform_course_id, **_summary_payload(saved)}
 
 
 async def _save_summary(
     db: AsyncSession, identity: PlatformIdentity, course: ReadyCourse,
-    topic: str, complexity: str, content: str,
+    topic: str, complexity: str, content: str, operation=None,
 ) -> PlatformSummary:
     """Upsert the latest summary for course + user + topic ('' = all content)."""
     api_key_id = identity.api_key.id
@@ -1034,6 +1094,8 @@ async def _save_summary(
     row.content    = content
     row.complexity = complexity
     row.created_at = now
+    if operation is not None:
+        operation.result_id = row.id
     await db.commit()
     return row
 

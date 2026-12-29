@@ -96,6 +96,7 @@ class Recorder:
 
 @pytest.fixture
 def fakes(monkeypatch):
+    monkeypatch.setattr(v1_platform, "verify_course_chunks", lambda *_: None)
     rec      = Recorder()
     ingestor = FakeIngestor()
     rec.ingestor = ingestor

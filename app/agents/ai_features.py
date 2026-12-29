@@ -136,7 +136,7 @@ def _call_llm_json(prompt: str) -> Any:
     Call GPT-4o and parse the JSON response.
     Strips markdown code fences if present.
     """
-    llm      = get_llm()
+    llm      = get_llm(single_attempt=True) if llm_usage.single_attempt.get() else get_llm()
     response = llm.complete(prompt)
     llm_usage.report(response)   # no-op unless a usage policy is enforcing
     raw      = str(response).strip()
@@ -544,7 +544,7 @@ def generate_summary(
     prompt  = _with_complexity(prompt, "summary", complexity)
     prompt = with_markdown_rules(prompt)
 
-    llm     = get_llm()
+    llm     = get_llm(single_attempt=True) if llm_usage.single_attempt.get() else get_llm()
     result  = llm.complete(prompt)
     llm_usage.report(result)   # no-op unless a usage policy is enforcing
     summary = str(result).strip()

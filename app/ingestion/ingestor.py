@@ -130,6 +130,8 @@ class DocumentIngestor:
                 texts_to_embed, show_progress=False
             )
 
+            if len(embeddings) != len(nodes):
+                raise RuntimeError("Incomplete embedding batch")
             ts_docs:   list[dict] = []
             db_chunks: list[dict] = []
 

@@ -1079,3 +1079,15 @@ class AssessmentQuestion(Base):
     marking_method: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)  # auto | ai
 
     assessment: Mapped["Assessment"] = relationship("Assessment", back_populates="questions")
+
+
+class PlatformGeneration(Base):
+    """Durable replay fence. No prompts, model output, credentials or answer keys."""
+    __tablename__ = "platform_generations"
+
+    scope_key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    feature: Mapped[str] = mapped_column(String(32), nullable=False)
+    event_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), nullable=True)
+    result_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

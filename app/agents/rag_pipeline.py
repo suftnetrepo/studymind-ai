@@ -379,7 +379,8 @@ class RAGPipeline:
             query_str=question,
         )
 
-        response    = self._llm.complete(prompt)
+        model = get_llm(single_attempt=True) if llm_usage.single_attempt.get() else self._llm
+        response    = model.complete(prompt)
         llm_usage.report(response)   # no-op unless a usage policy is enforcing
         answer_text = str(response)
         latency_ms  = int((time.perf_counter() - t0) * 1000)

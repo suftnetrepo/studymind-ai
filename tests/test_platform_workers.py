@@ -64,6 +64,14 @@ def test_three_workers_and_restart(client, db, api_key, tmp_path):
     module = db.scalars(select(Module)).one()
     claim = _claim(module)
     assert claim["active"]
+    db.expire_all()
+    assert {r.status for r in db.scalars(select(PlatformCourse))} == {"indexing"}
+    token = session_token(client, api_key, user_id="cara", role="student")
+    blocked = client.post("/api/v1/quiz/generate", headers=auth(token), json={})
+    assert blocked.status_code == 409 and "incomplete" in blocked.text
+    if real_search:
+        # Simulate losing part of the uncommitted search write before retry.
+        ts.collections["document_chunks"].documents[claim["document"] + "__0"].delete()
     _set_claim(module, {**claim, "until": 0})
     db.commit()
     assert spawn("bob", "restart").wait(timeout=60) == 0

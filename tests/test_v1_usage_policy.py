@@ -609,3 +609,86 @@ class TestUkDailyReset:
         assert ask(client, token).json()["code"] == "daily_limit_reached"
         clock["now"] = datetime.fromisoformat(after)
         assert ask(client, token).status_code == 200                # a new UK day
+
+
+@pytest.mark.parametrize("path,body,feature", [
+    ("chat", {"message": "Explain"}, "chat"), ("quiz/generate", {}, "quiz"),
+    ("flashcards/generate", {}, "flashcards"), ("summarise", {}, "summary"),
+])
+def test_operation_replay(client, db, api_key, courses, ai, path, body, feature):
+    key = str(uuid.uuid4())
+
+    def send(data):
+        headers = {**auth(pass_token(client, api_key)), "Idempotency-Key": key}
+        return client.post("/api/v1/" + path, headers=headers, json=data)
+
+    assert send(body).status_code == 200
+    replay = send(body)
+    assert replay.status_code == 409 and replay.json()["detail"]["state"] == "saved"
+    assert "correct_answer" not in replay.text
+    changed = {"message": "Different"} if feature == "chat" else {"topic": "Different"}
+    assert send(changed).status_code == 409
+    assert ai.calls == [feature]
+    assert db.scalars(select(UsageEvent)).one().status == "committed"
+    assert db.scalars(select(UsageCounter)).one().used == 1
+
+
+def test_uncertain_generation_stays_fenced(client, db, api_key, courses, ai):
+    headers = {**auth(pass_token(client, api_key)), "Idempotency-Key": str(uuid.uuid4())}
+    ai.fail = "chat-after-llm"
+    with pytest.raises(RuntimeError):
+        client.post("/api/v1/chat", headers=headers, json={"message": "Explain"})
+    ai.fail = None
+    replay = client.post("/api/v1/chat", headers=headers, json={"message": "Explain"})
+    assert replay.status_code == 409 and replay.json()["detail"]["state"] == "uncertain"
+    assert db.scalars(select(UsageEvent)).one().status == "released"
+    assert db.scalars(select(UsageCounter)).one().used == 0
+
+
+def test_missing_generation_header_is_not_charged(client, db, api_key, courses, ai):
+    headers = auth(pass_token(client, api_key))
+    response = client.post("/api/v1/quiz/generate", headers=headers, json={"operation_id": str(uuid.uuid4())})
+    assert response.status_code == 409 and not ai.calls
+    assert not db.scalars(select(UsageEvent)).all()
+
+
+def test_unrestricted_operation_survives_new_token(client, db, api_key, courses, ai):
+    key = str(uuid.uuid4())
+    for expected in (200, 409):
+        headers = {**auth(pass_token(client, api_key, policy=None)), "Idempotency-Key": key}
+        response = client.post("/api/v1/summarise", headers=headers, json={"operation_id": key})
+        assert response.status_code == expected
+    assert ai.calls == ["summary"]
+    assert not db.scalars(select(UsageEvent)).all()
+
+
+def test_simultaneous_replay_while_model_busy(client, db, api_key, courses, ai, monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from app.agents import ai_features
+    original = ai_features.generate_quiz
+    entered, resume = threading.Event(), threading.Event()
+
+    def slow(**kwargs):
+        assert llm_usage.single_attempt.get()
+        entered.set()
+        assert resume.wait(15)
+        return original(**kwargs)
+
+    monkeypatch.setattr(ai_features, "generate_quiz", slow)
+    headers = {**auth(pass_token(client, api_key)), "Idempotency-Key": str(uuid.uuid4())}
+
+    def send():
+        return client.post("/api/v1/quiz/generate", headers=headers, json={})
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(send)
+        try:
+            assert entered.wait(15)
+            repeat = send()
+            assert repeat.status_code == 409 and repeat.json()["detail"]["state"] == "uncertain"
+        finally:
+            resume.set()
+        assert first.result().status_code == 200
+    assert ai.calls == ["quiz"]
+    assert db.scalars(select(UsageEvent)).one().status == "committed"
