@@ -1108,6 +1108,20 @@ class GenerationStatus(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class StudyRecordScope(Base):
+    """What a saved quiz or flashcard deck was generated for. Written once, with the record; older records have none."""
+    __tablename__ = "platform_study_scopes"
+
+    record_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)          # quiz | flashcards
+    course_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    topic: Mapped[Optional[str]] = mapped_column(Text, nullable=True)      # as shown to the student; NULL = whole course
+    topics: Mapped[list] = mapped_column(JSONB, nullable=False)            # [{section, lecture}] as selected
+    requested_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    generated_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
 class DeckCursor(Base):
     __tablename__ = "platform_deck_cursors"
     deck_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("flashcard_decks.id", ondelete="CASCADE"), primary_key=True)

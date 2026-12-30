@@ -49,7 +49,8 @@ def main():
     ingestor.DocumentIngestor.ingest = ingest
     response = TestClient(app).post("/api/v1/courses/ingest",
         headers={"Authorization": "Bearer " + os.environ["LOCAL_TOKEN"]},
-        json={"title": "Algebra" if mode in ("leader", "join") else "Algebra revision"})
+        json={"title": "Algebra", "sections": [{"title": "Equations", "lectures": [{"title": "Linear", "description":
+              "Do the same to both sides." if mode in ("leader", "join") else "Undo addition first, then divide."}]}]})
     assert response.status_code == 202
 
 

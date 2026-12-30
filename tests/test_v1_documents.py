@@ -369,7 +369,8 @@ class TestAuth:
 
 # ── Shared course module ───────────────────────────────────────────────────
 
-INGEST = {"title": "Python 101", "sections": [{"title": "Basics", "lectures": [{"title": "Vars"}]}]}
+INGEST = {"title": "Python 101", "sections": [{"title": "Basics", "lectures": [
+    {"title": "Vars", "description": "A variable gives a name to a value."}]}]}
 
 
 class TestSharedCourseModule:
@@ -413,7 +414,7 @@ class TestSharedCourseModule:
         first_doc = db.scalars(select(Document)).one().id
         r = client.post("/api/v1/courses/ingest", headers=auth(api_key),
                         json={"course_id": "c1", "user_id": "stu_1", **INGEST, "description": "updated"})
-        assert r.json()["status"] == "indexing"
+        assert r.json()["status"] == "ready" and r.json()["update"] == "indexing"   # the old version keeps serving
         assert len(fakes.ingestor.calls) == 2
         assert fakes.ts_deletes == [str(first_doc)]
         latest = db.scalars(select(ModuleDocument).where(ModuleDocument.is_latest == True)).all()  # noqa: E712

@@ -53,7 +53,8 @@ class TestUsage:
     def test_ingested_course_counted_once_across_users(self, client, db, api_key, fakes, pipeline):
         """Course content ingested per user = one PlatformCourse row each, one shared module."""
         body = {"course_id": "c2", "title": "Python 101",
-                "sections": [{"title": "Basics", "lectures": [{"title": "Variables"}]}]}
+                "sections": [{"title": "Basics", "lectures": [
+                    {"title": "Variables", "description": "A variable gives a name to a value."}]}]}
         for user in ("stu_1", "stu_2", "stu_3"):
             r = client.post("/api/v1/courses/ingest", headers=auth(api_key), json={**body, "user_id": user})
             assert r.status_code == 202, r.text

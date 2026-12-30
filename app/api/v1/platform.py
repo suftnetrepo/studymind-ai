@@ -14,10 +14,11 @@ uploads reach every student and chat/quiz/flashcards/summary reuse the module-sc
 from __future__ import annotations
 
 import hashlib
+import re
 from contextlib import asynccontextmanager
 import json
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Literal, Optional
 
@@ -36,7 +37,7 @@ from app.db.engine import AsyncSessionLocal, get_db
 from app.db.models import (
     DeckCursor, GenerationStatus, PlatformGeneration, UsageEvent, ApiKey, ChatMessage, ChatSession, Document, DocumentChunk, Module, ModuleDocument, PlatformCourse,
     PlatformDocument, PlatformSummary, SessionToken, SessionTokenPolicy, User,
-    QuizAttempt, QuizQuestion, FlashcardDeck, Flashcard,
+    QuizAttempt, QuizQuestion, FlashcardDeck, Flashcard, StudyRecordScope,
 )
 from app.ingestion.ingestor import get_ingestor
 from app.logging_config import get_logger
@@ -101,7 +102,20 @@ class IngestCourseRequest(BaseModel):
     sections:    list[SectionData] = []
 
 
+class TopicRef(BaseModel):
+    """A lecture of the ingested outline, or a whole chapter when `lecture` is omitted. Titles as sent to /courses/ingest."""
+    model_config = ConfigDict(extra="forbid")
+    section: str = Field(..., max_length=255)
+    lecture: Optional[str] = Field(default=None, max_length=255)
+
+
+# Optional on every AI request. Only the selected lectures are searched; `topic` stays the wording shown to the student.
+Topics = Optional[list[TopicRef]]
+TOPICS = Field(default=None, max_length=40)
+
+
 class ChatRequest(BaseModel):
+    topics: Topics = TOPICS
     topic: Optional[str] = Field(default=None, max_length=200)
     operation_id: Optional[uuid.UUID] = None
     course_id:  OptionalId = None
@@ -128,6 +142,7 @@ class QuizSubmitRequest(BaseModel):
 
 
 class QuizRequest(BaseModel):
+    topics: Topics = TOPICS
     operation_id: Optional[uuid.UUID] = None
     course_id:      OptionalId = None
     user_id:        OptionalId = None
@@ -138,6 +153,7 @@ class QuizRequest(BaseModel):
 
 
 class FlashcardsRequest(BaseModel):
+    topics: Topics = TOPICS
     operation_id: Optional[uuid.UUID] = None
     course_id: OptionalId = None
     user_id:   OptionalId = None
@@ -147,6 +163,7 @@ class FlashcardsRequest(BaseModel):
 
 
 class SummaryRequest(BaseModel):
+    topics: Topics = TOPICS
     operation_id: Optional[uuid.UUID] = None
     course_id: OptionalId = None
     user_id:   OptionalId = None
@@ -178,6 +195,43 @@ def build_course_text(req: IngestCourseRequest) -> str:
     return "\n".join(parts)
 
 
+OVERVIEW = "Course overview"
+MIN_LECTURE_WORDS = 4
+
+
+def has_study_text(lecture: LectureData) -> bool:
+    """Whether a lecture has text to teach from. A title, a link or a couple of words is not study material."""
+    body  = re.sub(r"<[^>]+>|https?://\S+", " ", lecture.description or "").strip()
+    words = re.findall(r"\w+", body)
+    return (len(words) >= MIN_LECTURE_WORDS or len("".join(words)) >= 30) and body.casefold() != lecture.title.strip().casefold()
+
+
+def course_segments(req: IngestCourseRequest) -> list[dict]:
+    """One segment per lecture with study text (chunks never cross them), after an overview. [] when there is nothing to teach."""
+    lectures = [{"section": s.title.strip(), "title": l.title.strip(), "text": l.description.strip()}
+                for s in req.sections for l in s.lectures if has_study_text(l)]
+    if not lectures:
+        return []
+    outline = "\n".join([f"Course: {req.title}", *([f"Description: {req.description}"] if req.description else []),
+                         *(f"{s.title}: {', '.join(l.title for l in s.lectures)}" for s in req.sections)])
+    return [{"section": "", "title": OVERVIEW, "text": outline}, *lectures]
+
+
+def course_outline(req: IngestCourseRequest) -> list[dict]:
+    return [{"section": s.title.strip(), "lecture": l.title.strip()} for s in req.sections for l in s.lectures]
+
+
+def _topic_map(outline: list[dict], chunks: list[dict]) -> list[dict]:
+    """The outline with each lecture's chunk range in the index ([first, last]), or None where it has no study text."""
+    ranges: dict[tuple, list[int]] = {}
+    for c in chunks:
+        meta = c["chunk_metadata"]
+        if meta.get("section_title"):
+            key = (meta["section_title"], meta["lecture_title"])
+            ranges[key] = [ranges.get(key, [c["chunk_index"]])[0], c["chunk_index"]]
+    return [{**t, "chunks": ranges.get((t["section"], t["lecture"]))} for t in outline]
+
+
 async def _find_platform_course(
     db: AsyncSession, api_key_id: uuid.UUID, course_id: str, user_id: str,
 ) -> Optional[PlatformCourse]:
@@ -198,6 +252,69 @@ class ReadyCourse:
     platform_user_id:   str
     module_id:          uuid.UUID
     course_title:       str
+    documents:          list[Document] = field(default_factory=list)   # published versions: the only ones searched
+
+    @property
+    def document_ids(self) -> list[str]:
+        return [str(d.id) for d in self.documents]
+
+
+async def _published_documents(db: AsyncSession, module_id: uuid.UUID) -> list[Document]:
+    """
+    The module's current, fully indexed documents. A version still being written is not listed until it is complete, so a
+    search never mixes two versions of the same content.
+    """
+    docs = (await db.execute(
+        select(Document)
+        .join(ModuleDocument, ModuleDocument.document_id == Document.id)
+        .where(ModuleDocument.module_id == module_id, ModuleDocument.is_latest == True,  # noqa: E712
+               Document.status == "indexed")
+    )).scalars().all()
+    # An uploaded file is re-indexed in place, so it is left out while that runs
+    replacing = {d.document_id for d in (await db.execute(
+        select(PlatformDocument).where(PlatformDocument.module_id == module_id, PlatformDocument.status == "indexing")
+    )).scalars().all()}
+    return [d for d in docs if d.id not in replacing]
+
+
+def _course_content(documents: list[Document]) -> Optional[Document]:
+    return next((d for d in documents if d.filename == COURSE_CONTENT_FILENAME), None)
+
+
+def _topic_error(message: str, topics: list[str]) -> HTTPException:
+    return HTTPException(422, {"code": "topic_unavailable", "message": message, "topics": topics})
+
+
+def _topic_ranges(course: ReadyCourse, topic: Optional[str], topics: Topics) -> Optional[list[tuple[str, int, int]]]:
+    """
+    Chunk ranges of the selected lectures, or None to search the whole course. A selection that cannot be honoured is
+    refused here, before anything is reserved or generated: silently answering from other lectures would be wrong.
+    """
+    content = _course_content(course.documents)
+    mapped  = ((content.doc_metadata or {}).get("topics") or []) if content else []
+
+    def matching(ref):
+        return [t for t in mapped if t["section"] == ref.section.strip()
+                and (ref.lecture is None or t["lecture"] == ref.lecture.strip())]
+
+    if topics:
+        chosen, missing = [], []
+        for ref in topics:
+            found = [t for t in matching(ref) if t["chunks"]]
+            chosen += found
+            if not found:
+                missing.append(ref.lecture or ref.section)
+        if missing:
+            known = all(matching(ref) for ref in topics) or not content
+            raise _topic_error("No study material yet for: " + "; ".join(missing) if known else
+                               "The course materials have changed. Refresh the page and choose your topics again.", missing)
+    else:
+        # Clients that only send text: an exact lecture or chapter title selects it, anything else stays a search phrase
+        name   = (topic or "").strip()
+        chosen = [t for t in mapped if t["chunks"] and name and name in (t["lecture"], t["section"])]
+        if not chosen:
+            return None
+    return list(dict.fromkeys((str(content.id), *t["chunks"]) for t in chosen))
 
 
 async def _get_ready_course(
@@ -210,26 +327,28 @@ async def _get_ready_course(
     """
     course_id, user_id = identity.scope(course_id, user_id)
     pc = await _find_platform_course(db, identity.api_key.id, course_id, user_id)
-    if pc and pc.module_id:
-        await _require_complete(db, pc.module_id)
     if pc and pc.status == "ready" and pc.module_id:
-        return ReadyCourse(course_id, user_id, pc.module_id, pc.course_title)
-
-    doc_result = await db.execute(
-        select(PlatformDocument)
-        .where(
-            PlatformDocument.api_key_id         == identity.api_key.id,
-            PlatformDocument.platform_course_id == course_id,
-            PlatformDocument.status             == "ready",
-            PlatformDocument.module_id.is_not(None),
+        module_id, title = pc.module_id, pc.course_title
+    else:
+        doc_result = await db.execute(
+            select(PlatformDocument)
+            .where(
+                PlatformDocument.api_key_id         == identity.api_key.id,
+                PlatformDocument.platform_course_id == course_id,
+                PlatformDocument.status             == "ready",
+                PlatformDocument.module_id.is_not(None),
+            )
+            .limit(1)
         )
-        .limit(1)
-    )
-    ready_doc = doc_result.scalars().first()
-    if ready_doc:
-        await _require_complete(db, ready_doc.module_id)
-        title = pc.course_title if pc else f"Course {course_id}"
-        return ReadyCourse(course_id, user_id, ready_doc.module_id, title)
+        ready_doc = doc_result.scalars().first()
+        module_id = ready_doc.module_id if ready_doc else None
+        title     = pc.course_title if pc else f"Course {course_id}"
+    for candidate in filter(None, dict.fromkeys((module_id, pc.module_id if pc else None))):
+        documents = await _published_documents(db, candidate)
+        if not _course_content(documents):   # an earlier version keeps serving while (or if) an update is incomplete
+            await _require_complete(db, candidate)
+        if module_id and documents:
+            return ReadyCourse(course_id, user_id, module_id, title, documents)
 
     raise HTTPException(
         status_code=400,
@@ -363,6 +482,7 @@ async def ingest_into_module(
     doc:     Document,
     content: bytes,
     version: int,
+    segments: Optional[list[dict]] = None,
 ) -> dict:
     """
     Index `content` as `doc` (class material) in `module`: embeds into Typesense, replaces the
@@ -380,6 +500,7 @@ async def ingest_into_module(
         visibility="class",
         doc_version=version,
         lecturer_id=str(module.owner_id),
+        **({"segments": segments} if segments else {}),
     )
 
     await db.execute(delete(DocumentChunk).where(DocumentChunk.document_id == doc.id))
@@ -404,6 +525,11 @@ def content_hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def course_digest(course_text: str) -> str:
+    """Identifies the content AND how it is split: courses indexed before lecture-level splitting are re-indexed once."""
+    return content_hash("lecture-segments-v1\n" + course_text)
+
+
 async def _latest_course_content(db: AsyncSession, module_id: uuid.UUID) -> Optional[tuple[ModuleDocument, Document]]:
     result = await db.execute(
         select(ModuleDocument, Document)
@@ -423,6 +549,13 @@ async def _latest_course_content(db: AsyncSession, module_id: uuid.UUID) -> Opti
 # The existing module is unique per integration/course. Its durable claim stores
 # only a digest, a stable document id and a deadline, never the course text.
 CLAIM_SECONDS = 120
+RETRY_SECONDS = 300   # after a failed update of a course that still has a usable version
+NO_CONTENT = "no_content"
+COURSE_ERRORS = {
+    NO_CONTENT:     "This course has no lesson text to study from yet. Add descriptions to its lessons or upload materials.",
+    "index_failed": "The course materials could not be prepared. Try again.",
+    "interrupted":  "Preparing the course materials was interrupted. Try again.",
+}
 
 
 def _claim(module):
@@ -431,7 +564,7 @@ def _claim(module):
 
 async def _require_complete(db, module_id):
     claim = _claim(await db.get(Module, module_id))
-    if claim.get("active") or claim.get("failed"):
+    if claim.get("active") or (claim.get("failed") and claim.get("code") != NO_CONTENT):
         raise HTTPException(409, "Course preparation incomplete")
 
 
@@ -454,12 +587,14 @@ async def _finish(db, module, pc, digest, result):
     if claim.get("digest") != digest or not claim.get("active"):
         raise RuntimeError("Index claim superseded")
     ready = result["status"] == "indexed"
-    _set_claim(module, {**claim, "active": False, "failed": not ready})
+    _set_claim(module, {**claim, "active": False, "failed": not ready, "code": None if ready else result.get("code", "index_failed"),
+                        "failed_at": None if ready else datetime.now(timezone.utc).timestamp()})
     await db.execute(update(PlatformCourse).where(
         PlatformCourse.api_key_id == pc.api_key_id,
         PlatformCourse.platform_course_id == pc.platform_course_id,
         PlatformCourse.module_id == module.id,
-        PlatformCourse.status == "indexing",
+        # A failed update leaves students of the published version as they are
+        PlatformCourse.status.in_(["indexing", "ready"] if ready else ["indexing"]),
     ).values(status="ready" if ready else "failed",
              indexed_at=datetime.now(timezone.utc) if ready else None,
              chunk_count=result.get("chunk_count", 0) if ready else 0,
@@ -467,8 +602,9 @@ async def _finish(db, module, pc, digest, result):
     await db.commit()
 
 
-async def index_course_content(platform_course_id: uuid.UUID, course_text: str) -> None:
-    digest = content_hash(course_text)
+async def index_course_content(platform_course_id: uuid.UUID, course_text: str,
+                               segments: Optional[list[dict]] = None, outline: Optional[list[dict]] = None) -> None:
+    digest = course_digest(course_text)
     async with AsyncSessionLocal() as db:
         pc = await db.get(PlatformCourse, platform_course_id)
         if not pc or not pc.module_id or not await _worker_lock(db, pc.module_id):
@@ -490,7 +626,7 @@ async def index_course_content(platform_course_id: uuid.UUID, course_text: str) 
         try:
             db.add(doc)
             await db.flush()
-            result = await ingest_into_module(db, module, doc, content, version)
+            result = await ingest_into_module(db, module, doc, content, version, segments)
             if result["status"] != "indexed":
                 await db.delete(doc)
                 await _finish(db, module, pc, digest, result)
@@ -500,10 +636,12 @@ async def index_course_content(platform_course_id: uuid.UUID, course_text: str) 
             db.add(ModuleDocument(id=uuid.uuid4(), module_id=module.id, document_id=doc.id,
                                   uploaded_by=module.owner_id, version=version, is_latest=True,
                                   visibility="class"))
+            doc.doc_metadata = {**doc.doc_metadata, "topics": _topic_map(outline or [], result["chunks"])}
             if prev:
                 prev[0].is_latest = False
-                await run_in_threadpool(delete_document_chunks, get_typesense_client(), str(prev[1].id))
-            await _finish(db, module, pc, digest, result)
+            await _finish(db, module, pc, digest, result)   # commits: every search now uses the new version
+            if prev:
+                await _drop_chunks(prev[1].id)
         except Exception:
             await db.rollback()
             log.error("platform_course_index_failed", platform_course_id=str(platform_course_id))
@@ -511,8 +649,16 @@ async def index_course_content(platform_course_id: uuid.UUID, course_text: str) 
             # be reclaimed by a subsequent status check or ingest request.
 
 
+async def _drop_chunks(document_id) -> None:
+    """Remove a retired version from search. Best effort: retired versions are never searched, whether removed or not."""
+    try:
+        await run_in_threadpool(delete_document_chunks, get_typesense_client(), str(document_id))
+    except Exception as e:
+        log.warning("retired_chunks_delete_failed", document_id=str(document_id), error_type=type(e).__name__)
+
+
 async def _recover_abandoned(db, pc):
-    if pc.status != "indexing" or not pc.module_id:
+    if not pc.module_id:
         return
     module = await db.get(Module, pc.module_id)
     claim = _claim(module)
@@ -520,7 +666,7 @@ async def _recover_abandoned(db, pc):
         if await _worker_lock(db, module.id):
             await db.refresh(module)
             if _claim(module) == claim:
-                await _finish(db, module, pc, claim["digest"], {"status": "failed"})
+                await _finish(db, module, pc, claim["digest"], {"status": "failed", "code": "interrupted"})
                 await db.refresh(pc)
 
 
@@ -709,67 +855,92 @@ async def ingest_course(
         db, identity.api_key, course_id, user_id, req.title, req.description, defer_commit=True,
     )
 
-    # The module is shared by the whole course: if another user already indexed identical
-    # content, this user is ready immediately — no re-embedding
     course_text = build_course_text(req)
-    digest = content_hash(course_text)
+    segments    = course_segments(req)
+    digest      = course_digest(course_text)
+    now         = datetime.now(timezone.utc).timestamp()
+    documents   = await _published_documents(db, module.id)
+    published   = _course_content(documents)
+
+    async def respond(status: str, message: str, update: Optional[str] = None) -> dict:
+        platform_course.status        = status
+        platform_course.error_message = None
+        if status == "ready":
+            platform_course.chunk_count = published.chunk_count if published else 0
+            platform_course.indexed_at  = (published.indexed_at if published else None) or datetime.now(timezone.utc)
+        await db.commit()
+        return {"module_id": str(module.id), "course_id": course_id, "status": status, "message": message,
+                "update": update, "unavailable_topics": _unavailable(published)}
+
     claim = _claim(module)
-    now = datetime.now(timezone.utc).timestamp()
     if claim.get("active"):
         expired = claim["until"] <= now and await _worker_lock(db, module.id)
         if not expired:
+            if published:
+                return await respond("ready", "Newer course content is being indexed.", "indexing")
             if claim["digest"] != digest:
                 raise HTTPException(status_code=409, detail="A different course version is being prepared")
-            platform_course.status = "indexing"
-            await db.commit()
-            return {"module_id": str(module.id), "course_id": course_id,
-                    "status": "indexing", "message": "Joined course preparation."}
+            return await respond("indexing", "Joined course preparation.")
         if claim["digest"] != digest:
-            await _finish(db, module, platform_course, claim["digest"], {"status": "failed"})
+            await _finish(db, module, platform_course, claim["digest"], {"status": "failed", "code": "interrupted"})
+            if published:
+                return await respond("ready", "An interrupted update was cleared. Retry preparation.", "failed")
             raise HTTPException(status_code=409, detail="Previous version expired. Retry preparation.")
-    latest      = await _latest_course_content(db, module.id)
-    if latest and not claim.get("failed") and not claim.get("active"):
-        _, latest_doc = latest
-        same = (latest_doc.doc_metadata or {}).get("content_hash") == content_hash(course_text)
-        if same and latest_doc.status == "indexed":
-            platform_course.status        = "ready"
-            platform_course.chunk_count   = latest_doc.chunk_count
-            platform_course.indexed_at    = latest_doc.indexed_at or datetime.now(timezone.utc)
-            platform_course.error_message = None
-            await db.commit()
-            return {
-                "module_id": str(module.id),
-                "course_id": course_id,
-                "status":    "ready",
-                "message":   "Course content already indexed.",
-            }
+
+    if not segments:
+        # Nothing to teach from: never "ready" on titles alone. Uploaded materials still make the course usable.
+        if published and not req.sections:
+            return await respond("ready", "No outline was sent, so the current materials were kept.")
+        _set_claim(module, {"active": False, "failed": True, "code": NO_CONTENT, "digest": digest,
+                            "document": str(uuid.uuid4()), "until": now})
+        retired, published = published, None
+        if retired:   # the lesson text was removed from the course, so stop serving it
+            await db.execute(update(ModuleDocument).where(
+                ModuleDocument.module_id == module.id, ModuleDocument.document_id == retired.id,
+            ).values(is_latest=False))
+        usable = any(d is not retired for d in documents)
+        await db.execute(update(PlatformCourse).where(
+            PlatformCourse.module_id == module.id, PlatformCourse.api_key_id == identity.api_key.id,
+            PlatformCourse.platform_course_id == course_id,
+        ).values(status="ready" if usable else "failed", chunk_count=0))
+        response = await respond("ready" if usable else "failed",
+                                 "Uploaded materials only." if usable else COURSE_ERRORS[NO_CONTENT])
+        if retired:
+            await _drop_chunks(retired.id)
+        return {**response, "error_code": None if usable else NO_CONTENT}
+
+    # The module is shared by the whole course: if another user already indexed identical
+    # content, this user is ready immediately — no re-embedding
+    if published and (published.doc_metadata or {}).get("content_hash") == digest:
+        if claim.get("failed"):   # an update failed and was then undone
+            _set_claim(module, {**claim, "failed": False, "code": None})
+        return await respond("ready", "Course content already indexed.")
+    if (published and claim.get("failed") and claim.get("digest") == digest
+            and now - (claim.get("failed_at") or 0) < RETRY_SECONDS and claim.get("code") == "index_failed"):
+        return await respond("ready", "The latest update could not be indexed yet.", "failed")
 
     # A failed worker may have written search chunks before rollback.
     # Never remove a committed version here. The registration lock serializes cleanup.
     if claim and claim["digest"] != digest and not await db.get(Document, uuid.UUID(claim["document"])):
         await run_in_threadpool(delete_document_chunks, get_typesense_client(), claim["document"])
-    document = (claim["document"] if claim.get("digest") == digest else str(uuid.uuid4()))
+    document = str(uuid.uuid4())
+    if claim.get("digest") == digest and not await db.get(Document, uuid.UUID(claim["document"])):
+        document = claim["document"]
     _set_claim(module, {"active": True, "digest": digest, "document": document,
                         "until": now + CLAIM_SECONDS})
-    # All previously ready students share the index, including during replacement.
-    if latest:
-        await db.execute(update(PlatformCourse).where(
-            PlatformCourse.module_id == module.id, PlatformCourse.api_key_id == identity.api_key.id,
-            PlatformCourse.platform_course_id == course_id,
-            PlatformCourse.status.in_(["ready", "failed"]),
-        ).values(status="indexing", error_message=None))
-    platform_course.status = "indexing"
-    platform_course.error_message = None
-    await db.commit()
+    if published:   # everyone keeps using the published version until the new one is complete
+        response = await respond("ready", "Newer course content is being indexed.", "indexing")
+    else:
+        response = await respond("indexing", "Course content is being indexed. Use /api/v1/courses/status to check.")
 
-    background_tasks.add_task(index_course_content, platform_course.id, course_text)
+    background_tasks.add_task(index_course_content, platform_course.id, course_text, segments, course_outline(req))
+    return response
 
-    return {
-        "module_id": str(module.id),
-        "course_id": course_id,
-        "status":    "indexing",
-        "message":   "Course content is being indexed. Use /api/v1/courses/status to check.",
-    }
+
+def _unavailable(content: Optional[Document]) -> list[dict]:
+    """Lectures a student can see but not select, because they have no study text."""
+    return [{"section": t["section"], "lecture": t["lecture"]}
+            for t in ((content.doc_metadata or {}).get("topics") or [] if content else []) if not t["chunks"]]
 
 
 @router.get("/courses/status")
@@ -786,17 +957,36 @@ async def get_course_status(
         return {"status": "not_found", "message": "Course not ingested yet"}
 
     await _recover_abandoned(db, pc)
+    claim   = _claim(await db.get(Module, pc.module_id)) if pc.module_id else {}
+    content = _course_content(await _published_documents(db, pc.module_id)) if pc.module_id else None
+    code    = (claim.get("code") or "index_failed") if pc.status == "failed" else None
     return {
         "status":      pc.status,
         "module_id":   str(pc.module_id) if pc.module_id else None,
         "chunk_count": pc.chunk_count,
         "indexed_at":  pc.indexed_at.isoformat() if pc.indexed_at else None,
-        "error":       "Course preparation failed. Retry." if pc.status == "failed" else None,
+        "error":       COURSE_ERRORS[code] if code else None,
+        "error_code":  code,
+        # Set while the published version keeps serving: newer content is on its way, or could not be indexed
+        "update":      ("indexing" if claim.get("active") else "failed" if claim.get("failed") else None) if content else None,
+        "unavailable_topics": _unavailable(content),
     }
 
 
 def _owner_scope(identity, course, user):
     return content_hash(json.dumps([str(identity.api_key.id), course, user]))
+
+
+def _retryable(status, job, event) -> bool:
+    """
+    The outcome is known and nothing was saved, so the same request may be sent again under a new operation ID.
+    failed: the model was never called. rejected: it replied, but with nothing usable; the attempt went back to the
+    student's allowance and its cost stays on the budget.
+    """
+    if status is None or job.result_id or status.state not in ("failed", "rejected"):
+        return False
+    return not job.event_id or bool(event and event.status == "released"
+                                    and (status.state == "rejected" or event.cost_micro_usd == 0))
 
 
 @router.get("/generations/{feature}")
@@ -818,12 +1008,11 @@ async def generation_status(feature: Literal["chat", "quiz", "flashcards", "summ
     results = []
     for status, job, event in rows:
         settled = not job.event_id or (event and event.status == "committed")
-        released = not job.event_id or (event and event.status == "released" and event.cost_micro_usd == 0)
         state = "uncertain"
         if job.result_id and settled:
             state = "completed"
-        elif status.state == "failed" and released and not job.result_id:
-            state = "failed"
+        elif _retryable(status, job, event):
+            state = status.state
         elif status.state == "processing" and datetime.now(timezone.utc) - status.created_at < timedelta(minutes=3):
             state = "processing"
         results.append({"state": state, "operation_id": status.operation_id,
@@ -846,12 +1035,18 @@ async def _guard(db, identity, feature, course, *, operation, topic=None):
                 get_embed_model()
             started = True
             yield
-    except Exception:
+    except Exception as exc:
+        from app.agents.ai_features import NoMaterialError, UnusableReplyError
+        cause = exc.__cause__
+        state = ("rejected" if isinstance(cause, UnusableReplyError) else
+                 "failed" if not started or isinstance(cause, NoMaterialError) else "uncertain")
         if scope and entered:
             await db.rollback()
             await db.execute(update(GenerationStatus).where(GenerationStatus.scope_key == scope)
-                             .values(state="uncertain" if started else "failed"))
+                             .values(state=state))
             await db.commit()
+        if isinstance(exc, HTTPException) and state != "uncertain":
+            exc.headers = {**(exc.headers or {}), "X-Generation-State": state}
         raise
 
 
@@ -863,6 +1058,8 @@ async def _generation(db, identity, course, feature, req, key):
     scope = content_hash(json.dumps([str(identity.api_key.id), course.platform_course_id,
                                      course.platform_user_id, str(key)]))
     payload = req.model_dump(mode="json", exclude={"operation_id"})
+    if payload.get("topics") is None:   # keep the fingerprints of requests made before topics existed
+        payload.pop("topics", None)
     # Preserve the previous wire fingerprint while storing topics separately.
     if feature == "chat":
         topic = payload.pop("topic", None)
@@ -885,8 +1082,7 @@ async def _generation(db, identity, course, feature, req, key):
                    PlatformGeneration.fingerprint == fingerprint, PlatformGeneration.result_id.is_(None))
         )
         for status, job, event in pending:
-            released = not job.event_id or (event and event.status == "released" and event.cost_micro_usd == 0)
-            if status.state != "failed" or not released:
+            if not _retryable(status, job, event):
                 raise HTTPException(409, {"state": "uncertain", "operation_id": str(status.operation_id)})
         return PlatformGeneration(scope_key=scope, fingerprint=fingerprint, feature=feature,
                                   recovery=GenerationStatus(operation_id=key, feature=feature,
@@ -897,6 +1093,8 @@ async def _generation(db, identity, course, feature, req, key):
     settled = not previous.event_id or (event and event.status == "committed")
     # Never replay stored content: records might have been deleted or superseded.
     state = "saved" if previous.result_id and settled else "uncertain"
+    if _retryable(await db.get(GenerationStatus, scope), previous, event):
+        state = "failed"
     raise HTTPException(409, {"state": state, "operation_id": str(key)})
 
 
@@ -912,6 +1110,7 @@ async def platform_chat(
     per course + user (see /chat/history), and recent turns are sent as context.
     """
     course  = await _get_ready_course(db, identity, req.course_id, req.user_id)
+    ranges  = _topic_ranges(course, req.topic, req.topics)
     selected = None
     if req.session_id is not None:
         scope = await _saved_scope(db, identity, req.course_id, req.user_id)
@@ -942,6 +1141,8 @@ async def platform_chat(
             complexity=req.complexity,
             # Broad questions about the course/material should still get an answer from its content
             fallback_top_k=4,
+            chunk_ranges=ranges,
+            document_ids=course.document_ids,
         )
 
     db.add(ChatMessage(
@@ -1055,6 +1256,7 @@ async def platform_generate_quiz(
         raise HTTPException(status_code=409, detail="Quiz updated. Refresh the course page to continue.")
     pc = await _get_ready_course(db, identity, req.course_id, req.user_id)
 
+    ranges = _topic_ranges(pc, req.topic, req.topics)
     from app.agents.ai_features import generate_quiz
     operation = await _generation(db, identity, pc, "quiz", req, idempotency_key)
     async with _guard(db, identity, "quiz", pc.platform_course_id, topic=req.topic, operation=operation):
@@ -1067,22 +1269,26 @@ async def platform_generate_quiz(
                 title=pc.course_title,
                 topic=req.topic,
                 complexity=req.complexity,
+                chunk_ranges=ranges,
+                document_ids=pc.document_ids,
             )
         except ValueError as e:
-            raise HTTPException(status_code=422, detail=str(e))
+            raise HTTPException(status_code=422, detail=str(e)) from e
 
     owner = await _platform_user(db, identity.api_key.platform, pc.platform_user_id)
     attempt = QuizAttempt(
-        user_id=owner.id, module_id=pc.module_id, title=pc.course_title[:255],
+        id=uuid.uuid4(), user_id=owner.id, module_id=pc.module_id, title=pc.course_title[:255],
         question_type=req.question_type, question_count=len(questions), status="generated",
         questions=[QuizQuestion(
             position=index, question=q["question"], options=q.get("options", []),
             correct_answer=q["correct_answer"], explanation=q.get("explanation") or "",
         ) for index, q in enumerate(questions, 1)],
     )
+    scope = _new_scope("quiz", attempt.id, pc, req, req.question_count, len(questions))
     db.add(attempt)
+    db.add(scope)
     await db.flush()
-    payload = _quiz_payload(attempt)
+    payload = _quiz_payload(attempt, scope)
     if operation is not None:
         operation.result_id = attempt.id
     await db.commit()
@@ -1099,6 +1305,7 @@ async def platform_generate_flashcards(
     """Generate flashcards for a platform course."""
     pc = await _get_ready_course(db, identity, req.course_id, req.user_id)
 
+    ranges = _topic_ranges(pc, req.topic, req.topics)
     from app.agents.ai_features import generate_flashcards
     operation = await _generation(db, identity, pc, "flashcards", req, idempotency_key)
     async with _guard(db, identity, "flashcards", pc.platform_course_id, topic=req.topic, operation=operation):
@@ -1109,20 +1316,24 @@ async def platform_generate_flashcards(
                 max_cards=req.max_cards,
                 topic=req.topic,
                 complexity=req.complexity,
+                chunk_ranges=ranges,
+                document_ids=pc.document_ids,
             )
         except ValueError as e:
-            raise HTTPException(status_code=422, detail=str(e))
+            raise HTTPException(status_code=422, detail=str(e)) from e
 
     owner = await _platform_user(db, identity.api_key.platform, pc.platform_user_id)
     deck = FlashcardDeck(
-        user_id=owner.id, module_id=pc.module_id, title=pc.course_title[:255],
+        id=uuid.uuid4(), user_id=owner.id, module_id=pc.module_id, title=pc.course_title[:255],
         card_count=len(cards), mastered_count=0,
         cards=[Flashcard(position=index, front=c["front"], back=c["back"], status="new")
                for index, c in enumerate(cards, 1)],
     )
+    scope = _new_scope("flashcards", deck.id, pc, req, req.max_cards, len(cards))
     db.add(deck)
+    db.add(scope)
     await db.flush()
-    payload = _deck_payload(deck)
+    payload = _deck_payload(deck, scope)
     if operation is not None:
         operation.result_id = deck.id
     await db.commit()
@@ -1142,6 +1353,7 @@ async def platform_summarise(
     """
     pc = await _get_ready_course(db, identity, req.course_id, req.user_id)
 
+    ranges = _topic_ranges(pc, req.topic, req.topics)
     from app.agents.ai_features import generate_summary
     operation = await _generation(db, identity, pc, "summary", req, idempotency_key)
     async with _guard(db, identity, "summary", pc.platform_course_id, topic=req.topic, operation=operation):
@@ -1152,9 +1364,11 @@ async def platform_summarise(
                 scope="module",
                 topic=req.topic,
                 complexity=req.complexity,
+                chunk_ranges=ranges,
+                document_ids=pc.document_ids,
             )
         except ValueError as e:
-            raise HTTPException(status_code=422, detail=str(e))
+            raise HTTPException(status_code=422, detail=str(e)) from e
 
     saved = await _save_summary(db, identity, pc, (req.topic or "").strip(), req.complexity, summary, operation)
     return {"course_id": pc.platform_course_id, **_summary_payload(saved)}
@@ -1250,11 +1464,33 @@ async def get_summary(
 
 # ── Usage (self-service) ───────────────────────────────────────────────────
 
-def _quiz_payload(attempt):
+def _new_scope(kind, record_id, course, req, requested, generated) -> StudyRecordScope:
+    return StudyRecordScope(
+        record_id=record_id, kind=kind, course_id=course.platform_course_id, topic=(req.topic or "").strip() or None,
+        topics=[t.model_dump() for t in req.topics or []], requested_count=requested, generated_count=generated,
+        created_at=datetime.now(timezone.utc),
+    )
+
+
+async def _scopes(db, ids) -> dict:
+    rows = await db.scalars(select(StudyRecordScope).where(StudyRecordScope.record_id.in_(ids)))
+    return {row.record_id: row for row in rows}
+
+
+def _scope_payload(scope) -> Optional[dict]:
+    """What the record was generated for. None: it was saved before this was recorded, which is not "the whole course"."""
+    return None if scope is None else {
+        "course_id": scope.course_id, "topic": scope.topic, "topics": scope.topics,
+        "requested_count": scope.requested_count, "generated_count": scope.generated_count,
+        "created_at": scope.created_at,
+    }
+
+
+def _quiz_payload(attempt, scope=None):
     submitted = attempt.status == "submitted"
     return {
         "id": attempt.id, "title": attempt.title, "status": attempt.status,
-        "created_at": attempt.created_at, "score": attempt.score,
+        "created_at": attempt.created_at, "score": attempt.score, "scope": _scope_payload(scope),
         "questions": [{
             "id": q.id, "position": q.position, "question": q.question,
             "options": [{"id": o["id"], "text": o["text"]} for o in (q.options or [])
@@ -1266,10 +1502,10 @@ def _quiz_payload(attempt):
     }
 
 
-def _deck_payload(deck):
+def _deck_payload(deck, scope=None):
     return {
         "id": deck.id, "title": deck.title, "created_at": deck.created_at,
-        "card_count": deck.card_count,
+        "card_count": deck.card_count, "scope": _scope_payload(scope),
         "cards": [{"id": c.id, "position": c.position, "front": c.front, "back": c.back, "reviewed": c.status != "new"}
                   for c in deck.cards],
     }
@@ -1325,9 +1561,11 @@ async def _study_records(db, identity, course_id, user_id, model):
 async def quiz_history(course_id: OptionalId = None, user_id: OptionalId = None,
                        db: AsyncSession = Depends(get_db), identity: PlatformIdentity = Depends(get_platform_identity)):
     query = await _study_records(db, identity, course_id, user_id, QuizAttempt)
-    rows = await db.scalars(query.order_by(QuizAttempt.created_at.desc(), QuizAttempt.id))
+    rows = list(await db.scalars(query.order_by(QuizAttempt.created_at.desc(), QuizAttempt.id)))
+    scopes = await _scopes(db, [row.id for row in rows])
     return [{"id": row.id, "title": row.title, "status": row.status, "score": row.score,
-             "question_count": row.question_count, "created_at": row.created_at} for row in rows]
+             "question_count": row.question_count, "created_at": row.created_at,
+             "scope": _scope_payload(scopes.get(row.id))} for row in rows]
 
 
 @router.get("/quiz/{record_id}")
@@ -1335,7 +1573,7 @@ async def quiz_detail(record_id: uuid.UUID, course_id: OptionalId = None, user_i
                       db: AsyncSession = Depends(get_db), identity: PlatformIdentity = Depends(get_platform_identity)):
     query = await _study_records(db, identity, course_id, user_id, QuizAttempt)
     row = await _record_or_404(db, query.where(QuizAttempt.id == record_id).options(selectinload(QuizAttempt.questions)))
-    return _quiz_payload(row)
+    return _quiz_payload(row, await db.get(StudyRecordScope, row.id))
 
 
 class DraftAnswer(BaseModel):
@@ -1392,6 +1630,7 @@ async def grade_quiz(record_id: uuid.UUID, req: QuizSubmitRequest, course_id: Op
     row.submitted_at = datetime.now(timezone.utc)
     payload = {"attempt_id": row.id, "score": row.score, "total": len(row.questions),
                "correct": sum(bool(q.is_correct) for q in row.questions),
+               "scope": _scope_payload(await db.get(StudyRecordScope, row.id)),
                "questions": _quiz_payload(row)["questions"]}
     await db.commit()
     return payload
@@ -1401,9 +1640,10 @@ async def grade_quiz(record_id: uuid.UUID, req: QuizSubmitRequest, course_id: Op
 async def deck_history(course_id: OptionalId = None, user_id: OptionalId = None,
                        db: AsyncSession = Depends(get_db), identity: PlatformIdentity = Depends(get_platform_identity)):
     query = await _study_records(db, identity, course_id, user_id, FlashcardDeck)
-    rows = await db.scalars(query.options(selectinload(FlashcardDeck.cards))
-                             .order_by(FlashcardDeck.created_at.desc(), FlashcardDeck.id))
-    return [_deck_payload(row) for row in rows]
+    rows = list(await db.scalars(query.options(selectinload(FlashcardDeck.cards))
+                                  .order_by(FlashcardDeck.created_at.desc(), FlashcardDeck.id)))
+    scopes = await _scopes(db, [row.id for row in rows])
+    return [_deck_payload(row, scopes.get(row.id)) for row in rows]
 
 
 @router.get("/flashcards/{record_id}")
@@ -1412,7 +1652,7 @@ async def deck_detail(record_id: uuid.UUID, course_id: OptionalId = None, user_i
     query = await _study_records(db, identity, course_id, user_id, FlashcardDeck)
     row = await _record_or_404(db, query.where(FlashcardDeck.id == record_id).options(selectinload(FlashcardDeck.cards)))
     cursor = await db.get(DeckCursor, row.id)
-    return {**_deck_payload(row), "index": cursor.position if cursor else 0}
+    return {**_deck_payload(row, await db.get(StudyRecordScope, row.id)), "index": cursor.position if cursor else 0}
 
 
 class ReviewCard(BaseModel):
@@ -1447,6 +1687,7 @@ async def delete_deck(record_id: uuid.UUID, course_id: OptionalId = None, user_i
                       db: AsyncSession = Depends(get_db), identity: PlatformIdentity = Depends(get_platform_identity)):
     query = await _study_records(db, identity, course_id, user_id, FlashcardDeck)
     await db.delete(await _record_or_404(db, query.where(FlashcardDeck.id == record_id)))
+    await db.execute(delete(StudyRecordScope).where(StudyRecordScope.record_id == record_id))
     await db.commit()
     return Response(status_code=204)
 

@@ -18,7 +18,7 @@ from app.api.v1 import platform as v1_platform
 from app.auth.api_key_auth import generate_api_key, generate_session_token, hash_api_key
 from app.auth.dependencies import get_current_user
 from app.db.engine import get_db
-from app.db.models import ApiKey, Module, PlatformCourse, SessionToken, User
+from app.db.models import ApiKey, Document, Module, PlatformCourse, SessionToken, User
 
 
 # ── In-memory session ──────────────────────────────────────────────────────
@@ -272,7 +272,7 @@ class TestIngest:
     def no_indexing(self, monkeypatch):
         self.index_calls = []
 
-        async def fake_index(pc_id, text):
+        async def fake_index(pc_id, text, *_):
             self.index_calls.append((pc_id, text))
         monkeypatch.setattr(v1_platform, "index_course_content", fake_index)
 
@@ -372,6 +372,7 @@ class TestAiEndpoints:
         db.add(PlatformCourse(id=uuid.uuid4(), api_key_id=key.id, platform_course_id="c1",
                               platform_user_id="u1", module_id=module_id,
                               course_title="C", status="ready"))
+        db.add(indexed_document())
         seen = {}
 
         def fake_quiz(**kwargs):
@@ -398,11 +399,16 @@ def make_session(db: FakeSession, key: ApiKey, course_id="c1", user_id="u1",
     return token
 
 
+def indexed_document() -> Document:
+    return Document(id=uuid.uuid4(), filename="course_content.txt", file_type="txt", file_size_bytes=1, status="indexed")
+
+
 def ready_course(db: FakeSession, key: ApiKey, course_id="c1", user_id="u1") -> PlatformCourse:
     pc = PlatformCourse(id=uuid.uuid4(), api_key_id=key.id, platform_course_id=course_id,
                         platform_user_id=user_id, module_id=uuid.uuid4(),
                         course_title="C", status="ready")
     db.add(pc)
+    db.add(indexed_document())
     return pc
 
 
@@ -490,13 +496,13 @@ class TestSessionTokenAuth:
         assert key.request_count == 1
 
     def test_ingest_scoped_to_token_course(self, client, db, monkeypatch):
-        async def fake_index(pc_id, text):
+        async def fake_index(pc_id, text, *_):
             pass
         monkeypatch.setattr(v1_platform, "index_course_content", fake_index)
         _, key = make_key(db)
         token = make_session(db, key, course_id="course_001", user_id="student_001")
         r = client.post("/api/v1/courses/ingest", headers=auth(token),
-                        json={"title": "Intro", "sections": []})
+                        json={**{"title": "Intro", "sections": []}, "sections": INGEST_BODY["sections"]})
         assert r.status_code == 202
         [pc] = db.of(PlatformCourse)
         assert (pc.platform_course_id, pc.platform_user_id) == ("course_001", "student_001")
@@ -505,7 +511,7 @@ class TestSessionTokenAuth:
         _, key = make_key(db)
         ready_course(db, key)
         token = make_session(db, key, expires_in=timedelta(seconds=-1))
-        r = client.post("/api/v1/chat", headers=auth(token), json={"message": "hi"})
+        r = client.post("/api/v1/chat", headers=auth(token), json={**{"message": "hi"}, "sections": INGEST_BODY["sections"]})
         assert r.status_code == 401
         assert r.json()["detail"] == "Session token expired"
 
@@ -563,7 +569,7 @@ class TestApiKeyBackwardCompat:
         monkeypatch.setattr("app.agents.ai_features.generate_flashcards", lambda **kw: [{"front": "Q", "back": "A"}])
         monkeypatch.setattr("app.agents.ai_features.generate_summary", lambda **kw: ("## S", 1))
 
-        async def fake_index(pc_id, text):
+        async def fake_index(pc_id, text, *_):
             pass
         monkeypatch.setattr(v1_platform, "index_course_content", fake_index)
         return full_key
@@ -578,7 +584,8 @@ class TestApiKeyBackwardCompat:
                        params={"course_id": "c1", "user_id": "u1"})
         assert r.json()["status"] == "ready"
         r = client.post("/api/v1/courses/ingest", headers=auth(setup),
-                        json={"course_id": "c9", "user_id": "u1", "title": "New"})
+                        json={"course_id": "c9", "user_id": "u1", "title": "New", "sections": [
+                            {"title": "S", "lectures": [{"title": "L", "description": "Some text to study from."}]}]})
         assert r.status_code == 202
 
     @pytest.mark.parametrize("fn,url", [

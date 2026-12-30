@@ -59,16 +59,20 @@ def test_three_workers_and_restart(client, db, api_key, tmp_path):
     print("overlap", leader.pid, *(p.pid for p in followers), "students=3 embeds=1")
     db.rollback()
 
-    # Crash after search accepted the replacement but before database commit.
+    # Crash after search accepted the replacement but before database commit: students keep the published version.
+    published = db.scalars(select(ModuleDocument.document_id)).one()
+    db.rollback()
     assert spawn("alice", "crash").wait(timeout=60) == 73
     module = db.scalars(select(Module)).one()
     claim = _claim(module)
     assert claim["active"]
     db.expire_all()
-    assert {r.status for r in db.scalars(select(PlatformCourse))} == {"indexing"}
+    assert {r.status for r in db.scalars(select(PlatformCourse))} == {"ready"}
     token = session_token(client, api_key, user_id="cara", role="student")
-    blocked = client.post("/api/v1/quiz/generate", headers=auth(token), json={})
-    assert blocked.status_code == 409 and "incomplete" in blocked.text
+    status = client.get("/api/v1/courses/status", headers=auth(token)).json()
+    assert status["status"] == "ready" and status["update"] == "indexing"
+    assert db.scalars(select(ModuleDocument.document_id).where(ModuleDocument.is_latest)).one() == published
+    db.rollback()
     if real_search:
         # Simulate losing part of the uncommitted search write before retry.
         ts.collections["document_chunks"].documents[claim["document"] + "__0"].delete()
@@ -86,6 +90,6 @@ def test_three_workers_and_restart(client, db, api_key, tmp_path):
     if real_search:
         matches = ts.collections["document_chunks"].documents.search(
             {"q": "*", "filter_by": f"module_id:={module.id}", "exclude_fields": "embedding"})
-        assert matches["found"] == 1
-        assert matches["hits"][0]["document"]["document_id"] == claim["document"]
+        assert matches["found"] == 2   # overview + lecture
+        assert {h["document"]["document_id"] for h in matches["hits"]} == {claim["document"]}
         print("restart: one live Typesense chunk, one latest document")
