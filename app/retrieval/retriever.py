@@ -62,6 +62,9 @@ class SearchScope:
     # Always ANDed with every other filter above, so it can only narrow a search, never widen it.
     chunk_ranges: list[tuple[str, int, int]] = field(default_factory=list)
 
+    # Restrict to these documents (the published version of a platform course). None = no restriction; [] is refused.
+    document_ids: Optional[list[str]] = None
+
     def build_filter(self) -> str:
         """Build a Typesense filter_by string from the scope."""
         filters: list[str] = []
@@ -106,6 +109,9 @@ class SearchScope:
         elif self.include_personal and self.student_id:
             filters.append(f"visibility:=personal && owner_id:={self.student_id}")
 
+        if self.document_ids:
+            filters.append(f"document_id:[{','.join(self.document_ids)}]")
+
         if self.chunk_ranges:
             clauses = [f"(document_id:={doc} && chunk_index:[{int(a)}..{int(b)}])" for doc, a, b in self.chunk_ranges]
             filters.append("(" + " || ".join(clauses) + ")")
@@ -116,14 +122,21 @@ class SearchScope:
         """Fail closed: no search without a course, or with an identifier that could alter the filter."""
         if not (self.module_id or self.module_ids):
             raise CourseScopeError("A course is required to search its materials")
+        if self.document_ids is not None and not self.document_ids:
+            raise CourseScopeError("This course has no published materials")
         values = [self.module_id, self.course_code, self.semester_id, self.week_id, self.student_id,
-                  *self.module_ids, *(doc for doc, _, _ in self.chunk_ranges)]
+                  *self.module_ids, *(self.document_ids or []), *(doc for doc, _, _ in self.chunk_ranges)]
         if any(v and not _FILTER_SAFE.fullmatch(v) for v in values):
             raise CourseScopeError("Invalid course scope")
 
     def allows(self, hit: dict) -> bool:
         """Whether a search result belongs to the authorised course and is visible to this student."""
         if hit.get("module_id") not in ([self.module_id] if self.module_id else self.module_ids):
+            return False
+        if self.document_ids is not None and hit.get("document_id") not in self.document_ids:
+            return False
+        if self.chunk_ranges and not any(hit.get("document_id") == doc and a <= hit.get("chunk_index", -1) <= b
+                                         for doc, a, b in self.chunk_ranges):
             return False
         if hit.get("visibility") == "class":
             return self.include_class and not self.personal_only

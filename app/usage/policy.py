@@ -270,7 +270,7 @@ async def _charge_stale(db: AsyncSession, policy_id: uuid.UUID) -> None:
         )
 
 
-async def reserve(db: AsyncSession, policy_id: uuid.UUID, feature: str, course_id: Optional[str]) -> Reservation:
+async def reserve(db: AsyncSession, policy_id: uuid.UUID, feature: str, course_id: Optional[str], *, operation=None) -> Reservation:
     now = _now()
     estimate = reservation_micro_usd(feature, get_settings().openai_chat_model)
     await _charge_stale(db, policy_id)
@@ -331,6 +331,9 @@ async def reserve(db: AsyncSession, policy_id: uuid.UUID, feature: str, course_i
     event = UsageEvent(id=uuid.uuid4(), policy_id=policy_id, feature=feature, course_id=course_id,
                        usage_date=day, status="reserved", reserved_micro_usd=estimate)
     db.add(event)
+    if operation is not None:
+        operation.event_id = event.id
+        db.add(operation)
     await db.commit()
     return Reservation(event.id, policy_id, feature, day, estimate)
 
@@ -403,20 +406,24 @@ async def release(db: AsyncSession, res: Reservation, usages: list[dict], note: 
 
 @asynccontextmanager
 async def guard(db: AsyncSession, identity: Any, feature: str, course_id: Optional[str],
-                topic: Optional[str] = None) -> AsyncIterator[Optional[Reservation]]:
+                topic: Optional[str] = None, *, operation=None) -> AsyncIterator[Optional[Reservation]]:
     """
     Enforce the identity's usage policy around one AI request. Identities without a policy
-    (everything except pass sessions) pass straight through with no database work.
+    have no Pass accounting. Keyed requests still persist their replay fence.
     """
     policy = getattr(identity, "policy", None)
     if policy is None:
-        yield None
+        if operation is not None:
+            db.add(operation)
+            await db.commit()
+        with llm_usage.generation_attempt(operation is not None):
+            yield None
         return
     if topic and len(topic) > MAX_TOPIC_CHARS:
         raise UsagePolicyError(422, "topic_too_long", f"Please keep the topic under {MAX_TOPIC_CHARS} characters.")
 
-    res = await reserve(db, policy.id, feature, course_id)
-    with llm_usage.capture() as usages:
+    res = await reserve(db, policy.id, feature, course_id, operation=operation)
+    with llm_usage.generation_attempt(operation is not None), llm_usage.capture() as usages:
         try:
             yield res
         except BaseException as exc:

@@ -102,8 +102,8 @@ def upsert_chunks(client: typesense.Client, chunks: list[dict]) -> None:
         chunks, {"action": "upsert"}
     )
     errors = [r for r in result if not r.get("success")]
-    if errors:
-        log.warning("typesense_upsert_errors", count=len(errors), sample=errors[:3])
+    if errors or len(result) != len(chunks):
+        raise RuntimeError("Incomplete search index write")
     log.info("typesense_upsert_ok", count=len(chunks) - len(errors))
 
 
@@ -198,3 +198,20 @@ def hybrid_search(
     except Exception as exc:
         log.error("typesense_search_failed", error=str(exc))
         return []
+
+
+def verify_course_chunks(client, module_id, document_id, expected):
+    """Read back the actual scoped IDs before publishing a replacement."""
+    if not expected:
+        raise RuntimeError("Empty course index")
+    found = set()
+    for page in range(1, (len(expected) + 249) // 250 + 1):
+        result = client.collections[COLLECTION_NAME].documents.search({
+            "q": "*", "filter_by": f"module_id:={module_id} && document_id:={document_id}",
+            "include_fields": "id", "per_page": 250, "page": page,
+        })
+        if result["found"] != len(expected):
+            raise RuntimeError("Incomplete course index")
+        found.update(hit["document"]["id"] for hit in result["hits"])
+    if found != expected:
+        raise RuntimeError("Course index IDs differ")

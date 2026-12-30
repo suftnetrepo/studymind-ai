@@ -18,7 +18,7 @@ from app.api.v1 import platform as v1_platform
 from app.auth.api_key_auth import generate_api_key, generate_session_token, hash_api_key
 from app.auth.dependencies import get_current_user
 from app.db.engine import get_db
-from app.db.models import ApiKey, Module, PlatformCourse, SessionToken, User
+from app.db.models import ApiKey, Document, Module, PlatformCourse, SessionToken, User
 
 
 # ── In-memory session ──────────────────────────────────────────────────────
@@ -272,7 +272,7 @@ class TestIngest:
     def no_indexing(self, monkeypatch):
         self.index_calls = []
 
-        async def fake_index(pc_id, text):
+        async def fake_index(pc_id, text, *_):
             self.index_calls.append((pc_id, text))
         monkeypatch.setattr(v1_platform, "index_course_content", fake_index)
 
@@ -301,9 +301,9 @@ class TestIngest:
         first  = client.post("/api/v1/courses/ingest", json=INGEST_BODY, headers=auth(full_key))
         second = client.post("/api/v1/courses/ingest",
                              json={**INGEST_BODY, "title": "Python 101"}, headers=auth(full_key))
-        assert first.json()["module_id"] == second.json()["module_id"]
+        assert first.status_code == 202 and second.status_code == 409
         assert len(db.of(PlatformCourse)) == 1 and len(db.of(Module)) == 1
-        assert db.of(Module)[0].title == "Python 101"
+        assert len(self.index_calls) == 1
 
     def test_courses_isolated_per_api_key(self, client, db):
         key_a, _ = make_key(db)
@@ -372,11 +372,12 @@ class TestAiEndpoints:
         db.add(PlatformCourse(id=uuid.uuid4(), api_key_id=key.id, platform_course_id="c1",
                               platform_user_id="u1", module_id=module_id,
                               course_title="C", status="ready"))
+        db.add(indexed_document())
         seen = {}
 
         def fake_quiz(**kwargs):
             seen.update(kwargs)
-            return [{"question": "Q?"}]
+            return [{"question": "Q?", "correct_answer": "a"}]
         monkeypatch.setattr("app.agents.ai_features.generate_quiz", fake_quiz)
 
         r = client.post("/api/v1/quiz/generate",
@@ -398,11 +399,16 @@ def make_session(db: FakeSession, key: ApiKey, course_id="c1", user_id="u1",
     return token
 
 
+def indexed_document() -> Document:
+    return Document(id=uuid.uuid4(), filename="course_content.txt", file_type="txt", file_size_bytes=1, status="indexed")
+
+
 def ready_course(db: FakeSession, key: ApiKey, course_id="c1", user_id="u1") -> PlatformCourse:
     pc = PlatformCourse(id=uuid.uuid4(), api_key_id=key.id, platform_course_id=course_id,
                         platform_user_id=user_id, module_id=uuid.uuid4(),
                         course_title="C", status="ready")
     db.add(pc)
+    db.add(indexed_document())
     return pc
 
 
@@ -473,11 +479,12 @@ class TestSessionTokenAuth:
         pc = ready_course(db, key)
         token = make_session(db, key)
         monkeypatch.setattr("app.agents.ai_features.generate_quiz",
-                            lambda **kw: [{"question": "Q?", "module": kw["module_id"]}])
+                            lambda **kw: [{"question": "Q?", "correct_answer": "a"}])
         r = client.post("/api/v1/quiz/generate", headers=auth(token),
                         json={"course_id": "c1", "user_id": "u1", "question_count": 2})
         assert r.status_code == 200
-        assert r.json()["questions"][0]["module"] == str(pc.module_id)
+        assert r.json()["questions"][0]["question"] == "Q?"
+        assert "correct_answer" not in r.json()["questions"][0]
         assert r.json()["course_id"] == "c1"
 
     def test_status_and_usage_tracked(self, client, db):
@@ -489,13 +496,13 @@ class TestSessionTokenAuth:
         assert key.request_count == 1
 
     def test_ingest_scoped_to_token_course(self, client, db, monkeypatch):
-        async def fake_index(pc_id, text):
+        async def fake_index(pc_id, text, *_):
             pass
         monkeypatch.setattr(v1_platform, "index_course_content", fake_index)
         _, key = make_key(db)
         token = make_session(db, key, course_id="course_001", user_id="student_001")
         r = client.post("/api/v1/courses/ingest", headers=auth(token),
-                        json={"title": "Intro", "sections": []})
+                        json={**{"title": "Intro", "sections": []}, "sections": INGEST_BODY["sections"]})
         assert r.status_code == 202
         [pc] = db.of(PlatformCourse)
         assert (pc.platform_course_id, pc.platform_user_id) == ("course_001", "student_001")
@@ -504,7 +511,7 @@ class TestSessionTokenAuth:
         _, key = make_key(db)
         ready_course(db, key)
         token = make_session(db, key, expires_in=timedelta(seconds=-1))
-        r = client.post("/api/v1/chat", headers=auth(token), json={"message": "hi"})
+        r = client.post("/api/v1/chat", headers=auth(token), json={**{"message": "hi"}, "sections": INGEST_BODY["sections"]})
         assert r.status_code == 401
         assert r.json()["detail"] == "Session token expired"
 
@@ -558,11 +565,11 @@ class TestApiKeyBackwardCompat:
             def query(self, **kw):
                 return {"answer": "ok", "sources": [], "no_content_found": False}
         monkeypatch.setattr("app.agents.rag_pipeline.get_pipeline", lambda: FakePipeline())
-        monkeypatch.setattr("app.agents.ai_features.generate_quiz", lambda **kw: [{"q": 1}])
-        monkeypatch.setattr("app.agents.ai_features.generate_flashcards", lambda **kw: [{"c": 1}])
+        monkeypatch.setattr("app.agents.ai_features.generate_quiz", lambda **kw: [{"question": "Q?", "correct_answer": "a"}])
+        monkeypatch.setattr("app.agents.ai_features.generate_flashcards", lambda **kw: [{"front": "Q", "back": "A"}])
         monkeypatch.setattr("app.agents.ai_features.generate_summary", lambda **kw: ("## S", 1))
 
-        async def fake_index(pc_id, text):
+        async def fake_index(pc_id, text, *_):
             pass
         monkeypatch.setattr(v1_platform, "index_course_content", fake_index)
         return full_key
@@ -577,7 +584,8 @@ class TestApiKeyBackwardCompat:
                        params={"course_id": "c1", "user_id": "u1"})
         assert r.json()["status"] == "ready"
         r = client.post("/api/v1/courses/ingest", headers=auth(setup),
-                        json={"course_id": "c9", "user_id": "u1", "title": "New"})
+                        json={"course_id": "c9", "user_id": "u1", "title": "New", "sections": [
+                            {"title": "S", "lectures": [{"title": "L", "description": "Some text to study from."}]}]})
         assert r.status_code == 202
 
     @pytest.mark.parametrize("fn,url", [
@@ -587,7 +595,11 @@ class TestApiKeyBackwardCompat:
     ])
     def test_complexity_passed_through(self, client, setup, monkeypatch, fn, url):
         seen = {}
-        result = ("## S", 1) if fn == "generate_summary" else [{"x": 1}]
+        result = {
+            "generate_summary": ("## S", 1),
+            "generate_quiz": [{"question": "Q?", "correct_answer": "a"}],
+            "generate_flashcards": [{"front": "Q", "back": "A"}],
+        }[fn]
         monkeypatch.setattr(f"app.agents.ai_features.{fn}", lambda **kw: seen.update(kw) or result)
         r = client.post(url, headers=auth(setup), json={"course_id": "c1", "user_id": "u1", "complexity": "expert"})
         assert r.status_code == 200 and seen["complexity"] == "expert"

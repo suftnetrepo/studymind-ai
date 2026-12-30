@@ -1079,3 +1079,50 @@ class AssessmentQuestion(Base):
     marking_method: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)  # auto | ai
 
     assessment: Mapped["Assessment"] = relationship("Assessment", back_populates="questions")
+
+
+class PlatformGeneration(Base):
+    """Durable replay fence. No prompts, model output, credentials or answer keys."""
+    __tablename__ = "platform_generations"
+
+    recovery: Mapped[Optional["GenerationStatus"]] = relationship(cascade="all, delete-orphan")
+    scope_key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    feature: Mapped[str] = mapped_column(String(32), nullable=False)
+    event_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), nullable=True)
+    result_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class GenerationStatus(Base):
+    """Scoped recovery index for keyed requests. Existing replay fences stay intact."""
+    __tablename__ = "platform_generation_status"
+    __table_args__ = (Index("ix_generation_lookup", "owner_scope", "feature", "created_at"),)
+
+    scope_key: Mapped[str] = mapped_column(ForeignKey("platform_generations.scope_key"), primary_key=True)
+    owner_scope: Mapped[str] = mapped_column(String(64))
+    feature: Mapped[str] = mapped_column(String(32))
+    operation_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    conversation_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True))
+    state: Mapped[str] = mapped_column(String(16), default="processing")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class StudyRecordScope(Base):
+    """What a saved quiz or flashcard deck was generated for. Written once, with the record; older records have none."""
+    __tablename__ = "platform_study_scopes"
+
+    record_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)          # quiz | flashcards
+    course_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    topic: Mapped[Optional[str]] = mapped_column(Text, nullable=True)      # as shown to the student; NULL = whole course
+    topics: Mapped[list] = mapped_column(JSONB, nullable=False)            # [{section, lecture}] as selected
+    requested_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    generated_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class DeckCursor(Base):
+    __tablename__ = "platform_deck_cursors"
+    deck_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("flashcard_decks.id", ondelete="CASCADE"), primary_key=True)
+    position: Mapped[int] = mapped_column(Integer)

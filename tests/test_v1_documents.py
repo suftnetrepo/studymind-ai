@@ -96,6 +96,7 @@ class Recorder:
 
 @pytest.fixture
 def fakes(monkeypatch):
+    monkeypatch.setattr(v1_platform, "verify_course_chunks", lambda *_: None)
     rec      = Recorder()
     ingestor = FakeIngestor()
     rec.ingestor = ingestor
@@ -368,7 +369,8 @@ class TestAuth:
 
 # ── Shared course module ───────────────────────────────────────────────────
 
-INGEST = {"title": "Python 101", "sections": [{"title": "Basics", "lectures": [{"title": "Vars"}]}]}
+INGEST = {"title": "Python 101", "sections": [{"title": "Basics", "lectures": [
+    {"title": "Vars", "description": "A variable gives a name to a value."}]}]}
 
 
 class TestSharedCourseModule:
@@ -412,7 +414,7 @@ class TestSharedCourseModule:
         first_doc = db.scalars(select(Document)).one().id
         r = client.post("/api/v1/courses/ingest", headers=auth(api_key),
                         json={"course_id": "c1", "user_id": "stu_1", **INGEST, "description": "updated"})
-        assert r.json()["status"] == "indexing"
+        assert r.json()["status"] == "ready" and r.json()["update"] == "indexing"   # the old version keeps serving
         assert len(fakes.ingestor.calls) == 2
         assert fakes.ts_deletes == [str(first_doc)]
         latest = db.scalars(select(ModuleDocument).where(ModuleDocument.is_latest == True)).all()  # noqa: E712
@@ -453,7 +455,7 @@ def ai_fakes(monkeypatch):
         return fn
 
     monkeypatch.setattr("app.agents.rag_pipeline.get_pipeline", lambda: Pipeline())
-    monkeypatch.setattr("app.agents.ai_features.generate_quiz", feature([{"question": "Q?"}]))
+    monkeypatch.setattr("app.agents.ai_features.generate_quiz", feature([{"question": "Q?", "correct_answer": "a"}]))
     monkeypatch.setattr("app.agents.ai_features.generate_flashcards", feature([{"front": "A", "back": "B"}]))
     monkeypatch.setattr("app.agents.ai_features.generate_summary", feature(("## Summary", 1)))
     return seen
@@ -503,3 +505,31 @@ class TestUploadOnlyCourse:
         r = client.post("/api/v1/chat", headers=auth(api_key),
                         json={"course_id": "c1", "user_id": "tutor_1", "message": "hi"})
         assert r.status_code == 400 and "not_found" in r.json()["detail"]
+
+
+def test_cached_quiz_browser_requires_refresh_before_charge(client, api_key, fakes, ai_fakes):
+    token = session_token(client, api_key, user_id="learner", role="student")
+    headers = {**auth(token), "Origin": "https://learnify.test"}
+    response = client.post("/api/v1/quiz/generate", headers=headers, json={})
+    assert response.status_code == 409 and "Refresh" in response.json()["detail"]
+    assert "correct_answer" not in response.text
+
+
+def test_interrupted_registration_reclaims_same_document(client, db, api_key, fakes, monkeypatch):
+    async def interrupted(*args):
+        pass
+
+    body = dict(INGEST, course_id="restart", user_id="one")
+    with monkeypatch.context() as patch:
+        patch.setattr(v1_platform, "index_course_content", interrupted)
+        client.post("/api/v1/courses/ingest", headers=auth(api_key), json=body)
+    module = db.scalars(select(Module)).one()
+    claim = v1_platform._claim(module)
+    v1_platform._set_claim(module, {**claim, "until": 0})
+    db.commit()
+    params = dict(course_id="restart", user_id="one")
+    assert client.get("/api/v1/courses/status", headers=auth(api_key), params=params).json()["status"] == "failed"
+    for _ in range(3):
+        client.post("/api/v1/courses/ingest", headers=auth(api_key), json=body)
+    assert [c["document_id"] for c in fakes.ingestor.calls] == [claim["document"]]
+    assert client.get("/api/v1/courses/status", headers=auth(api_key), params=params).json()["status"] == "ready"

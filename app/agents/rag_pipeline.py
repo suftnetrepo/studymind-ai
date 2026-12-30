@@ -305,6 +305,7 @@ class RAGPipeline:
         audience: str | None        = None,
         fallback_top_k: int         = 0,
         chunk_ranges: list[tuple[str, int, int]] | None = None,
+        document_ids: list[str] | None = None,
         topic: str | None           = None,
     ) -> dict:
         """
@@ -336,6 +337,7 @@ class RAGPipeline:
             week_number=week_number,
             chunk_ranges=chunk_ranges,
         )
+        scope.document_ids = document_ids
 
         retriever        = self._make_retriever(scope, top_k or settings.top_k_retrieval)
         query_bundle     = QueryBundle(query_str=f"{topic}: {question}" if topic else question)
@@ -379,7 +381,8 @@ class RAGPipeline:
             query_str=question,
         )
 
-        response    = self._llm.complete(prompt)
+        model = get_llm(single_attempt=True) if llm_usage.single_attempt.get() else self._llm
+        response    = model.complete(prompt)
         llm_usage.report(response)   # no-op unless a usage policy is enforcing
         answer_text = str(response)
         latency_ms  = int((time.perf_counter() - t0) * 1000)

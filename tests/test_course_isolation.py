@@ -144,9 +144,11 @@ def courses(client, db, api_key, fakes, ai):
     out = SimpleNamespace(key=api_key)
     for name, word in (("alpha1-course", OWN), ("beta22-course", FOREIGN)):
         assert upload(client, api_key, course_id=name).status_code == 202
-        module = db.get(Module, db.scalar(select(PlatformDocument.module_id).where(PlatformDocument.platform_course_id == name)))
+        pdoc = db.scalars(select(PlatformDocument).where(PlatformDocument.platform_course_id == name)).one()
+        module = db.get(Module, pdoc.module_id)
         for week in (0, 3):
-            ai.index.add(f"Velocity notes week {week}: {word}{week}", module.id, module.course_code, week_number=week)
+            ai.index.add(f"Velocity notes week {week}: {word}{week}", module.id, module.course_code, week_number=week,
+                         document_id=str(pdoc.document_id))
         setattr(out, name[:5].strip("12"), module)
     out.token = session_token(client, api_key, "alpha1-course", "student", "student")
     return out

@@ -166,6 +166,7 @@ class TestUnrestrictedSessions:
     def test_legacy_session_response_shape_unchanged(self, client, api_key, courses):
         r = mint(client, api_key, policy=None)
         assert r.status_code == 201
+        assert r.headers["X-Quiz-Contract"] == "server-grade-v1"
         assert set(r.json()) == {"session_token", "expires_in", "expires_at", "course_id", "user_id", "course_status"}
         assert r.json()["expires_in"] == 3600
 
@@ -240,6 +241,75 @@ class TestPassLimits:
         assert gen(client, token, "summary").status_code == 429
         assert ask(client, token).status_code == 200             # features are counted separately
 
+    def test_saved_records_and_scope(self, client, api_key, courses, ai, db):
+        base = "/api/v1"
+        token = pass_token(client, api_key)
+        headers = auth(token)
+        other_scopes = [
+            auth(pass_token(client, api_key, course_id="py", policy=None)),
+            auth(pass_token(client, api_key, user_id="other", policy=None)),
+            auth(pass_token(client, make_key(db), policy=None)),
+        ]
+        chat = ask(client, token).json()["session_id"]
+        quiz = gen(client, token, "quiz").json()
+        deck = gen(client, token, "flashcards").json()["id"]
+        summary = gen(client, token, "summary").json()["id"]
+
+        records = [
+            ("sessions", chat, "sessions"),
+            ("quiz", quiz["id"], "quiz/history/list"),
+            ("flashcards", deck, "flashcards"),
+            ("summarise", summary, "summarise"),
+        ]
+        for resource, record, listing in records:
+            detail = f"{base}/{resource}/{record}"
+            assert client.get(detail, headers=headers).status_code == 200
+            assert record in {r["id"] for r in client.get(f"{base}/{listing}", headers=headers).json()}
+            for denied in other_scopes:
+                assert client.get(detail, headers=denied).status_code == 404
+                assert client.get(f"{base}/{listing}", headers=denied).json() == []
+                if resource != "quiz":
+                    assert client.delete(detail, headers=denied).status_code == 404
+
+        continued = client.post(f"{base}/chat", headers=headers, json={"message": "Continue", "session_id": chat})
+        assert continued.status_code == 200 and continued.json()["session_id"] == chat
+        for denied in other_scopes[:2]:
+            assert client.post(f"{base}/chat", headers=denied,
+                               json={"message": "Continue", "session_id": chat}).status_code == 404
+        assert client.post(f"{base}/chat", headers=headers,
+                           json={"message": "Continue", "session_id": str(uuid.uuid4())}).status_code == 404
+
+        detail = f"{base}/quiz/{quiz['id']}"
+        assert "correct_answer" not in quiz["questions"][0]
+        assert "correct_answer" not in client.get(detail, headers=headers).json()["questions"][0]
+        answers = {"answers": [{"question_id": quiz["questions"][0]["id"], "answer": "a"}]}
+        for denied in other_scopes:
+            assert client.post(f"{detail}/submit", headers=denied, json=answers).status_code == 404
+        invalid = {"answers": [{"question_id": str(uuid.uuid4()), "answer": "a"}]}
+        assert client.post(f"{detail}/submit", headers=headers, json=invalid).status_code == 422
+        entry = answers["answers"][0]
+        for bad in ([], [entry, entry], [entry, *invalid["answers"]],
+                    [{**entry, "score": 100}], *[[{**entry, "answer": value}]
+                    for value in ("b", " a ", "", None, 7, False, {}, [], "a"*501)]):
+            rejected = client.post(f"{detail}/submit", headers=headers, json={"answers": bad})
+            assert rejected.status_code == 422
+            assert "correct_answer" not in rejected.text
+        assert "correct_answer" not in client.get(detail, headers=headers).text
+        graded = client.post(f"{detail}/submit", headers=headers, json=answers)
+        assert graded.status_code == 200 and graded.json()["score"] == 100
+        assert client.get(detail, headers=headers).json()["questions"][0]["correct_answer"] == "a"
+        assert client.post(f"{detail}/submit", headers=headers, json=answers).status_code == 409
+
+        for resource, record, _ in records:
+            if resource != "quiz":
+                assert client.delete(f"{base}/{resource}/{record}", headers=headers).status_code == 204
+                assert client.get(f"{base}/{resource}/{record}", headers=headers).status_code == 404
+
+        client.post(f"{base}/usage/policy/revoke", headers=auth(api_key),
+                    json={"pass_id": "pass-1", "user_id": "stu_1"})
+        for _, _, listing in records:
+            assert client.get(f"{base}/{listing}", headers=headers).status_code == 403
+
     def test_allowance_shared_across_courses_tokens_and_tabs(self, client, api_key, courses, ai, limits):
         limits(pass_daily_chat=6)
         js_a, js_b = pass_token(client, api_key, course_id="js"), pass_token(client, api_key, course_id="js")
@@ -277,6 +347,8 @@ class TestPolicyLifecycle:
         r = ask(client, token)
         assert r.status_code == 403 and r.json()["code"] == "policy_expired"
         assert client.get("/api/v1/chat/history", headers=auth(token)).status_code == 403   # token unusable
+        for path in ("sessions", "quiz/history/list", "flashcards", "summarise"):
+            assert client.get(f"/api/v1/{path}", headers=auth(token)).status_code == 403
         r = mint(client, api_key, policy={"type": usage.PASS_TYPE, "pass_id": "pass-1",
                                           "expires_at": (later - timedelta(days=1)).isoformat()})
         assert r.status_code == 403 and r.json()["code"] == "policy_expired"
@@ -537,3 +609,164 @@ class TestUkDailyReset:
         assert ask(client, token).json()["code"] == "daily_limit_reached"
         clock["now"] = datetime.fromisoformat(after)
         assert ask(client, token).status_code == 200                # a new UK day
+
+
+@pytest.mark.parametrize("path,body,feature", [
+    ("chat", {"message": "Explain"}, "chat"), ("quiz/generate", {}, "quiz"),
+    ("flashcards/generate", {}, "flashcards"), ("summarise", {}, "summary"),
+])
+def test_operation_replay(client, db, api_key, courses, ai, path, body, feature):
+    key = str(uuid.uuid4())
+
+    def send(data):
+        headers = {**auth(pass_token(client, api_key)), "Idempotency-Key": key}
+        return client.post("/api/v1/" + path, headers=headers, json=data)
+
+    assert send(body).status_code == 200
+    replay = send(body)
+    assert replay.status_code == 409 and replay.json()["detail"]["state"] == "saved"
+    assert "correct_answer" not in replay.text
+    changed = {"message": "Different"} if feature == "chat" else {"topic": "Different"}
+    assert send(changed).status_code == 409
+    assert ai.calls == [feature]
+    assert db.scalars(select(UsageEvent)).one().status == "committed"
+    assert db.scalars(select(UsageCounter)).one().used == 1
+
+
+def test_uncertain_generation_stays_fenced(client, db, api_key, courses, ai):
+    headers = {**auth(pass_token(client, api_key)), "Idempotency-Key": str(uuid.uuid4())}
+    ai.fail = "chat-after-llm"
+    with pytest.raises(RuntimeError):
+        client.post("/api/v1/chat", headers=headers, json={"message": "Explain"})
+    ai.fail = None
+    replay = client.post("/api/v1/chat", headers=headers, json={"message": "Explain"})
+    assert replay.status_code == 409 and replay.json()["detail"]["state"] == "uncertain"
+    fresh = {**headers, "Idempotency-Key": str(uuid.uuid4())}
+    duplicate = client.post("/api/v1/chat", headers=fresh, json={"message": "Explain"})
+    assert duplicate.status_code == 409
+    assert duplicate.json()["detail"]["operation_id"] == headers["Idempotency-Key"]
+    assert client.get("/api/v1/generations/chat", headers=headers).json()[0]["state"] == "uncertain"
+    assert db.scalars(select(UsageEvent)).one().status == "released"
+    assert db.scalars(select(UsageCounter)).one().used == 0
+
+
+def test_missing_generation_header_is_not_charged(client, db, api_key, courses, ai):
+    headers = auth(pass_token(client, api_key))
+    response = client.post("/api/v1/quiz/generate", headers=headers, json={"operation_id": str(uuid.uuid4())})
+    assert response.status_code == 409 and not ai.calls
+    assert not db.scalars(select(UsageEvent)).all()
+
+
+def test_unrestricted_operation_survives_new_token(client, db, api_key, courses, ai):
+    key = str(uuid.uuid4())
+    for expected in (200, 409):
+        headers = {**auth(pass_token(client, api_key, policy=None)), "Idempotency-Key": key}
+        response = client.post("/api/v1/summarise", headers=headers, json={"operation_id": key})
+        assert response.status_code == expected
+    assert ai.calls == ["summary"]
+    assert not db.scalars(select(UsageEvent)).all()
+
+
+def test_simultaneous_replay_while_model_busy(client, db, api_key, courses, ai, monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from app.agents import ai_features
+    original = ai_features.generate_quiz
+    entered, resume = threading.Event(), threading.Event()
+
+    def slow(**kwargs):
+        assert llm_usage.single_attempt.get()
+        entered.set()
+        assert resume.wait(15)
+        return original(**kwargs)
+
+    monkeypatch.setattr(ai_features, "generate_quiz", slow)
+    headers = {**auth(pass_token(client, api_key)), "Idempotency-Key": str(uuid.uuid4())}
+
+    def send():
+        return client.post("/api/v1/quiz/generate", headers=headers, json={})
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(send)
+        try:
+            assert entered.wait(15)
+            repeat = send()
+            assert repeat.status_code == 409 and repeat.json()["detail"]["state"] == "uncertain"
+        finally:
+            resume.set()
+        assert first.result().status_code == 200
+    assert ai.calls == ["quiz"]
+    assert db.scalars(select(UsageEvent)).one().status == "committed"
+
+
+def test_progress_is_private_and_unmetered(client, db, api_key, courses, ai, limits):
+    limits(pass_daily_quiz=5)
+    token = pass_token(client, api_key)
+    headers = auth(token)
+    others = [auth(pass_token(client, api_key, policy=None, **kw))
+              for kw in ({"course_id": "py"}, {"user_id": "other"})]
+    quizzes = [gen(client, token, "quiz").json() for _ in range(2)]
+    deck = gen(client, token, "flashcards").json()
+    draft_url = "/api/v1/quiz/" + quizzes[0]["id"]
+    card_url = "/api/v1/flashcards/" + deck["id"]
+    draft = {"question_id": quizzes[0]["questions"][0]["id"], "answer": "a"}
+    card = {"action": "review", "index": 0}
+    for url, payload in [(draft_url + "/draft", draft), (card_url + "/review", card)]:
+        for denied in others:
+            assert client.post(url, headers=denied, json=payload).status_code == 404
+        assert client.post(url, headers=headers, json=payload).status_code == 200
+    headers = auth(pass_token(client, api_key))
+    detail = client.get(draft_url, headers=headers).json()
+    assert detail["questions"][0]["draft"] == "a" and "correct_answer" not in str(detail)
+    second = client.get("/api/v1/quiz/" + quizzes[1]["id"], headers=headers).json()
+    assert "draft" not in second["questions"][0]
+    assert client.post(draft_url + "/draft", headers=headers, json={**draft, "answer": "x"}).status_code == 422
+    assert client.post(draft_url + "/submit", headers=headers, json={"answers": [draft]}).status_code == 200
+    assert client.post(draft_url + "/draft", headers=headers, json=draft).status_code == 409
+    assert "draft" not in client.get(draft_url, headers=headers).json()["questions"][0]
+    assert client.get(card_url, headers=headers).json()["cards"][0]["reviewed"]
+    assert client.post(card_url + "/review", headers=headers, json={"action": "restart", "index": 0}).is_success
+    assert not client.get(card_url, headers=headers).json()["cards"][0]["reviewed"]
+    assert len(db.scalars(select(UsageEvent)).all()) == 3
+
+
+def test_recovery_scope_and_title(client, db, api_key, courses, ai):
+    token = pass_token(client, api_key)
+    headers = {**auth(token), "Idempotency-Key": str(uuid.uuid4())}
+    url = "/api/v1/generations/chat"
+    chat = client.post("/api/v1/chat", headers=headers, json={"message": "Why divide?", "topic": "Linear"}).json()
+    detail = client.get("/api/v1/sessions/" + chat["session_id"], headers=headers).json()
+    assert detail["title"] == detail["messages"][0]["content"] == "Why divide?"
+    assert detail["topic"] == "Linear"
+    assert client.get(url, headers=headers).json()[0]["state"] == "completed"
+    for kw in ({"user_id": "other"}, {"course_id": "py"}):
+        assert client.get(url, headers=auth(pass_token(client, api_key, policy=None, **kw))).json() == []
+    assert db.scalars(select(UsageEvent)).one().status == "committed"
+
+
+def test_preflight_failure_releases_pass(client, db, api_key, courses, ai, monkeypatch):
+    headers = {**auth(pass_token(client, api_key)), "Idempotency-Key": str(uuid.uuid4())}
+    def unavailable(**kwargs):
+        raise RuntimeError("local setup failed")
+    monkeypatch.setattr("app.agents.llm_factory.get_llm", unavailable)
+    with pytest.raises(RuntimeError):
+        client.post("/api/v1/summarise", headers=headers, json={})
+    assert client.get("/api/v1/generations/summary", headers=headers).json()[0]["state"] == "failed"
+    assert not ai.calls and db.scalars(select(UsageCounter)).one().used == 0
+
+
+def test_clear_chat_scope_survives_reopen(client, api_key, courses, ai):
+    headers = auth(pass_token(client, api_key, policy=None))
+    session_id = None
+    for topic in ("Algebra: Roots; Powers | Geometry: Angles", None):
+        body = {"message": "Explain", "session_id": session_id}
+        if topic:
+            body["topic"] = topic
+        response = client.post("/api/v1/chat", json=body,
+                               headers={**headers, "Idempotency-Key": str(uuid.uuid4())})
+        assert response.status_code == 200
+        if session_id:
+            assert response.json()["session_id"] == session_id
+        session_id = response.json()["session_id"]
+        saved = client.get("/api/v1/sessions/" + session_id, headers=headers)
+        assert saved.json()["topic"] == topic
