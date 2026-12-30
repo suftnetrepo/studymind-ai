@@ -151,7 +151,7 @@ class TestSearchScope:
         filter_ = scope.build_filter()
         assert "course_code:=CSC109" in filter_
 
-    def test_course_code_takes_precedence_over_module_id(self):
+    def test_course_code_never_replaces_module_id(self):
         scope  = SearchScope(
             course_code="CSC109",
             module_id="mod-123",
@@ -159,7 +159,7 @@ class TestSearchScope:
         )
         filter_ = scope.build_filter()
         assert "course_code:=CSC109" in filter_
-        assert "module_id:=mod-123" not in filter_
+        assert "module_id:=mod-123" in filter_
 
     def test_week_number_filter(self):
         scope  = SearchScope(week_number=3, current_semester_only=False)
