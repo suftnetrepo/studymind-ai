@@ -64,7 +64,8 @@ async def _get_or_create_session(
             )
         )
         session = result.scalar_one_or_none()
-        if not session:
+        # A session's history goes into the prompt, so it must belong to the module this request was authorised for.
+        if not session or session.module_id != module_id:
             raise HTTPException(status_code=404, detail="Session not found")
         return session
 
@@ -124,7 +125,7 @@ async def chat(
 ):
     """
     QA-01: Ask a question. Returns grounded answer with citations and scope indicator.
-    Supports /csc109/week3 shortcuts in the message prefix.
+    Supports /csc109/week3 shortcuts in the message prefix (they only narrow the search within the module).
     """
     audience = None
     if req.module_id is not None:
