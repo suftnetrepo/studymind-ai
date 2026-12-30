@@ -1085,9 +1085,30 @@ class PlatformGeneration(Base):
     """Durable replay fence. No prompts, model output, credentials or answer keys."""
     __tablename__ = "platform_generations"
 
+    recovery: Mapped[Optional["GenerationStatus"]] = relationship(cascade="all, delete-orphan")
     scope_key: Mapped[str] = mapped_column(String(64), primary_key=True)
     fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
     feature: Mapped[str] = mapped_column(String(32), nullable=False)
     event_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), nullable=True)
     result_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class GenerationStatus(Base):
+    """Scoped recovery index for keyed requests. Existing replay fences stay intact."""
+    __tablename__ = "platform_generation_status"
+    __table_args__ = (Index("ix_generation_lookup", "owner_scope", "feature", "created_at"),)
+
+    scope_key: Mapped[str] = mapped_column(ForeignKey("platform_generations.scope_key"), primary_key=True)
+    owner_scope: Mapped[str] = mapped_column(String(64))
+    feature: Mapped[str] = mapped_column(String(32))
+    operation_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    conversation_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True))
+    state: Mapped[str] = mapped_column(String(16), default="processing")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class DeckCursor(Base):
+    __tablename__ = "platform_deck_cursors"
+    deck_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("flashcard_decks.id", ondelete="CASCADE"), primary_key=True)
+    position: Mapped[int] = mapped_column(Integer)

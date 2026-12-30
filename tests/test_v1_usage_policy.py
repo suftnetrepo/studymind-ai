@@ -641,6 +641,11 @@ def test_uncertain_generation_stays_fenced(client, db, api_key, courses, ai):
     ai.fail = None
     replay = client.post("/api/v1/chat", headers=headers, json={"message": "Explain"})
     assert replay.status_code == 409 and replay.json()["detail"]["state"] == "uncertain"
+    fresh = {**headers, "Idempotency-Key": str(uuid.uuid4())}
+    duplicate = client.post("/api/v1/chat", headers=fresh, json={"message": "Explain"})
+    assert duplicate.status_code == 409
+    assert duplicate.json()["detail"]["operation_id"] == headers["Idempotency-Key"]
+    assert client.get("/api/v1/generations/chat", headers=headers).json()[0]["state"] == "uncertain"
     assert db.scalars(select(UsageEvent)).one().status == "released"
     assert db.scalars(select(UsageCounter)).one().used == 0
 
@@ -692,3 +697,59 @@ def test_simultaneous_replay_while_model_busy(client, db, api_key, courses, ai, 
         assert first.result().status_code == 200
     assert ai.calls == ["quiz"]
     assert db.scalars(select(UsageEvent)).one().status == "committed"
+
+
+def test_progress_is_private_and_unmetered(client, db, api_key, courses, ai, limits):
+    limits(pass_daily_quiz=5)
+    token = pass_token(client, api_key)
+    headers = auth(token)
+    others = [auth(pass_token(client, api_key, policy=None, **kw))
+              for kw in ({"course_id": "py"}, {"user_id": "other"})]
+    quizzes = [gen(client, token, "quiz").json() for _ in range(2)]
+    deck = gen(client, token, "flashcards").json()
+    draft_url = "/api/v1/quiz/" + quizzes[0]["id"]
+    card_url = "/api/v1/flashcards/" + deck["id"]
+    draft = {"question_id": quizzes[0]["questions"][0]["id"], "answer": "a"}
+    card = {"action": "review", "index": 0}
+    for url, payload in [(draft_url + "/draft", draft), (card_url + "/review", card)]:
+        for denied in others:
+            assert client.post(url, headers=denied, json=payload).status_code == 404
+        assert client.post(url, headers=headers, json=payload).status_code == 200
+    headers = auth(pass_token(client, api_key))
+    detail = client.get(draft_url, headers=headers).json()
+    assert detail["questions"][0]["draft"] == "a" and "correct_answer" not in str(detail)
+    second = client.get("/api/v1/quiz/" + quizzes[1]["id"], headers=headers).json()
+    assert "draft" not in second["questions"][0]
+    assert client.post(draft_url + "/draft", headers=headers, json={**draft, "answer": "x"}).status_code == 422
+    assert client.post(draft_url + "/submit", headers=headers, json={"answers": [draft]}).status_code == 200
+    assert client.post(draft_url + "/draft", headers=headers, json=draft).status_code == 409
+    assert "draft" not in client.get(draft_url, headers=headers).json()["questions"][0]
+    assert client.get(card_url, headers=headers).json()["cards"][0]["reviewed"]
+    assert client.post(card_url + "/review", headers=headers, json={"action": "restart", "index": 0}).is_success
+    assert not client.get(card_url, headers=headers).json()["cards"][0]["reviewed"]
+    assert len(db.scalars(select(UsageEvent)).all()) == 3
+
+
+def test_recovery_scope_and_title(client, db, api_key, courses, ai):
+    token = pass_token(client, api_key)
+    headers = {**auth(token), "Idempotency-Key": str(uuid.uuid4())}
+    url = "/api/v1/generations/chat"
+    chat = client.post("/api/v1/chat", headers=headers, json={"message": "Why divide?", "topic": "Linear"}).json()
+    detail = client.get("/api/v1/sessions/" + chat["session_id"], headers=headers).json()
+    assert detail["title"] == detail["messages"][0]["content"] == "Why divide?"
+    assert detail["topic"] == "Linear"
+    assert client.get(url, headers=headers).json()[0]["state"] == "completed"
+    for kw in ({"user_id": "other"}, {"course_id": "py"}):
+        assert client.get(url, headers=auth(pass_token(client, api_key, policy=None, **kw))).json() == []
+    assert db.scalars(select(UsageEvent)).one().status == "committed"
+
+
+def test_preflight_failure_releases_pass(client, db, api_key, courses, ai, monkeypatch):
+    headers = {**auth(pass_token(client, api_key)), "Idempotency-Key": str(uuid.uuid4())}
+    def unavailable(**kwargs):
+        raise RuntimeError("local setup failed")
+    monkeypatch.setattr("app.agents.llm_factory.get_llm", unavailable)
+    with pytest.raises(RuntimeError):
+        client.post("/api/v1/summarise", headers=headers, json={})
+    assert client.get("/api/v1/generations/summary", headers=headers).json()[0]["state"] == "failed"
+    assert not ai.calls and db.scalars(select(UsageCounter)).one().used == 0

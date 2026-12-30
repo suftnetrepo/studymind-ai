@@ -53,3 +53,15 @@ A new claim changes previously ready learners to indexing in the same commit. Al
 3. If mismatch persists, quarantine the course and inspect the source, worker logs and search schema. Do not drop or recreate the collection. A ready-state loss occurring after publication needs separate operator investigation. An unchanged ready digest can skip reingestion. Do not rely on a blind retry to repair post-publication loss.
 
 **Blockers** include old workers that ignore claims, in-flight reads admitted immediately before replacement, unverified gateway behaviour and uncertain provider outcomes without a rehearsed billing process. **Limitations** include on-demand recovery, synthetic single-chunk coverage and the absence of a cross-store transaction. Drain before replacement where consistency is critical. Preserve the operation table, events and claims on rollback. Do not let older workers resume generation or indexing until the compatibility checks are repeated.
+
+## Student recovery and progress
+
+Provision the additive platform_generation_status and platform_deck_cursors tables and lookup index from the ORM schema before routing traffic to upgraded workers. Keep them on rollback. No historical operation IDs can be recovered from the old one-way scope hash alone.
+
+All paths below are relative to /api/v1 and inherit the platform integration, course and student scope.
+
+- GET /generations/{feature} accepts an optional record_id UUID. Returns up to 20 newest operation_id, record_id, created_at and state entries for chat, quiz, flashcards or summary. Completed requires a saved result and settled usage. Processing becomes uncertain after three minutes without settlement. Only local preflight failures with no reservation or zero-cost release are safely retryable. Recheck saved records and usage by operation reference before any manual intervention. Never clear an uncertain fence solely because of elapsed time. A released Pass reservation alone does not prove absence of provider charges.
+- POST /quiz/{id}/draft takes question_id and answer. Read draft on the ungraded question. Submission replaces draft answers through the original grading path and closes writes.
+- POST /flashcards/{id}/review takes zero-based index and action (move, review or restart). Read reviewed on each saved card and resume at the saved position. Only restart clears reviewed cards.
+
+Progress writes lock the parent record and do not invoke generation. Concurrent client edits are last committed write wins. Recovery applies to keyed generations on upgraded workers. Identical unresolved requests are blocked across fresh keys, while a different prompt or changed generation settings are distinct operations.

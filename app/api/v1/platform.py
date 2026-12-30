@@ -14,6 +14,7 @@ uploads reach every student and chat/quiz/flashcards/summary reuse the module-sc
 from __future__ import annotations
 
 import hashlib
+from contextlib import asynccontextmanager
 import json
 import uuid
 from dataclasses import dataclass
@@ -33,7 +34,7 @@ from app.auth.api_key_auth import (
 )
 from app.db.engine import AsyncSessionLocal, get_db
 from app.db.models import (
-    PlatformGeneration, UsageEvent, ApiKey, ChatMessage, ChatSession, Document, DocumentChunk, Module, ModuleDocument, PlatformCourse,
+    DeckCursor, GenerationStatus, PlatformGeneration, UsageEvent, ApiKey, ChatMessage, ChatSession, Document, DocumentChunk, Module, ModuleDocument, PlatformCourse,
     PlatformDocument, PlatformSummary, SessionToken, SessionTokenPolicy, User,
     QuizAttempt, QuizQuestion, FlashcardDeck, Flashcard,
 )
@@ -101,6 +102,7 @@ class IngestCourseRequest(BaseModel):
 
 
 class ChatRequest(BaseModel):
+    topic: Optional[str] = Field(default=None, max_length=200)
     operation_id: Optional[uuid.UUID] = None
     course_id:  OptionalId = None
     user_id:    OptionalId = None
@@ -793,6 +795,66 @@ async def get_course_status(
     }
 
 
+def _owner_scope(identity, course, user):
+    return content_hash(json.dumps([str(identity.api_key.id), course, user]))
+
+
+@router.get("/generations/{feature}")
+async def generation_status(feature: Literal["chat", "quiz", "flashcards", "summary"],
+                            course_id: OptionalId = None, user_id: OptionalId = None,
+                            record_id: Optional[uuid.UUID] = None,
+                            db: AsyncSession = Depends(get_db),
+                            identity: PlatformIdentity = Depends(get_platform_identity)):
+    course, user = identity.scope(course_id, user_id)
+    query = (select(GenerationStatus, PlatformGeneration, UsageEvent)
+             .join(PlatformGeneration, GenerationStatus.scope_key == PlatformGeneration.scope_key)
+             .outerjoin(UsageEvent, UsageEvent.id == PlatformGeneration.event_id)
+             .where(GenerationStatus.owner_scope == _owner_scope(identity, course, user),
+                    GenerationStatus.feature == feature))
+    if record_id:
+        query = query.where((GenerationStatus.conversation_id == record_id) |
+                            (PlatformGeneration.result_id == record_id))
+    rows = await db.execute(query.order_by(GenerationStatus.created_at.desc()).limit(20))
+    results = []
+    for status, job, event in rows:
+        settled = not job.event_id or (event and event.status == "committed")
+        released = not job.event_id or (event and event.status == "released" and event.cost_micro_usd == 0)
+        state = "uncertain"
+        if job.result_id and settled:
+            state = "completed"
+        elif status.state == "failed" and released and not job.result_id:
+            state = "failed"
+        elif status.state == "processing" and datetime.now(timezone.utc) - status.created_at < timedelta(minutes=3):
+            state = "processing"
+        results.append({"state": state, "operation_id": status.operation_id,
+                        "record_id": job.result_id or status.conversation_id, "created_at": status.created_at})
+    return results
+
+
+@asynccontextmanager
+async def _guard(db, identity, feature, course, *, operation, topic=None):
+    # Only a proven local initialisation failure BEFORE model/retrieval may be retried.
+    scope = operation.scope_key if operation else None
+    entered = False
+    started = False
+    try:
+        async with usage.guard(db, identity, feature, course, topic=topic, operation=operation):
+            entered = True
+            if scope:
+                from app.agents.llm_factory import get_llm, get_embed_model
+                get_llm(single_attempt=True)
+                get_embed_model()
+            started = True
+            yield
+    except Exception:
+        if scope and entered:
+            await db.rollback()
+            await db.execute(update(GenerationStatus).where(GenerationStatus.scope_key == scope)
+                             .values(state="uncertain" if started else "failed"))
+            await db.commit()
+        raise
+
+
 async def _generation(db, identity, course, feature, req, key):
     if req.operation_id is not None and key != req.operation_id:
         raise HTTPException(409, "Missing or mismatched operation header")
@@ -800,12 +862,35 @@ async def _generation(db, identity, course, feature, req, key):
         return None  # pre-contract integrations
     scope = content_hash(json.dumps([str(identity.api_key.id), course.platform_course_id,
                                      course.platform_user_id, str(key)]))
-    fingerprint = content_hash(json.dumps([feature, req.model_dump(mode="json", exclude={"operation_id"})], sort_keys=True))
+    payload = req.model_dump(mode="json", exclude={"operation_id"})
+    # Preserve the previous wire fingerprint while storing topics separately.
+    if feature == "chat":
+        topic = payload.pop("topic", None)
+        if topic:
+            payload["message"] = f"Topic: {topic}\n{payload['message']}"
+    fingerprint = content_hash(json.dumps([feature, payload], sort_keys=True))
+    owner = _owner_scope(identity, course.platform_course_id, course.platform_user_id)
+    await _xact_lock(db, f"pending:{owner}:{fingerprint}")
     # Held until reserve commits both the fence and event (or an unrestricted fence).
     await _xact_lock(db, "generation:" + scope)
     previous = await db.get(PlatformGeneration, scope)
     if previous is None:
-        return PlatformGeneration(scope_key=scope, fingerprint=fingerprint, feature=feature)
+        # Session storage may have been cleared. A fresh UUID alone cannot
+        # authorise repeating an unresolved invocation for this same learner.
+        pending = await db.execute(
+            select(GenerationStatus, PlatformGeneration, UsageEvent)
+            .join(PlatformGeneration, GenerationStatus.scope_key == PlatformGeneration.scope_key)
+            .outerjoin(UsageEvent, UsageEvent.id == PlatformGeneration.event_id)
+            .where(GenerationStatus.owner_scope == owner, GenerationStatus.feature == feature,
+                   PlatformGeneration.fingerprint == fingerprint, PlatformGeneration.result_id.is_(None))
+        )
+        for status, job, event in pending:
+            released = not job.event_id or (event and event.status == "released" and event.cost_micro_usd == 0)
+            if status.state != "failed" or not released:
+                raise HTTPException(409, {"state": "uncertain", "operation_id": str(status.operation_id)})
+        return PlatformGeneration(scope_key=scope, fingerprint=fingerprint, feature=feature,
+                                  recovery=GenerationStatus(operation_id=key, feature=feature,
+                                      owner_scope=owner))
     if previous.fingerprint != fingerprint:
         raise HTTPException(409, "Operation identifier already used for different input")
     event = await db.get(UsageEvent, previous.event_id) if previous.event_id else None
@@ -833,17 +918,23 @@ async def platform_chat(
         selected = await _record_or_404(db, _owned_chats(identity, *scope).where(ChatSession.id == req.session_id))
     # Pass sessions only: reserves today's allowance first; no-op for every other session
     operation = await _generation(db, identity, course, "chat", req, idempotency_key)
-    async with usage.guard(db, identity, "chat", course.platform_course_id, operation=operation):
+    async with _guard(db, identity, "chat", course.platform_course_id, operation=operation):
         session = selected or await _get_or_create_chat_session(db, identity, course)
         history = await _recent_turns(db, session.id, CHAT_HISTORY_TURNS)
 
+        if not history:
+            session.title = " ".join(req.message.split())[:90] or course.course_title[:90]
+        if operation:
+            operation.recovery.conversation_id = session.id
+        if req.topic:
+            session.session_metadata = {**(session.session_metadata or {}), "topic": req.topic}
         db.add(ChatMessage(session_id=session.id, role="user", content=req.message))
         await db.commit()  # save the question (and release locks) before the slow LLM call
 
         from app.agents.rag_pipeline import get_pipeline
         result = await run_in_threadpool(
             get_pipeline().query,
-            question=req.message,
+            question=f"Topic: {req.topic}\n{req.message}" if req.topic else req.message,
             history=history,
             module_id=str(course.module_id),
             scope_mode="everything",
@@ -942,7 +1033,7 @@ async def get_chat_history(
         "messages": [{
             "id":        str(m.id),
             "role":      m.role,
-            "content":   m.content,
+            "content":   _display_message(m),
             "sources":   m.sources or [],
             "timestamp": m.created_at.isoformat(),
         } for m in messages],
@@ -965,7 +1056,7 @@ async def platform_generate_quiz(
 
     from app.agents.ai_features import generate_quiz
     operation = await _generation(db, identity, pc, "quiz", req, idempotency_key)
-    async with usage.guard(db, identity, "quiz", pc.platform_course_id, topic=req.topic, operation=operation):
+    async with _guard(db, identity, "quiz", pc.platform_course_id, topic=req.topic, operation=operation):
         try:
             questions = await run_in_threadpool(
                 generate_quiz,
@@ -1009,7 +1100,7 @@ async def platform_generate_flashcards(
 
     from app.agents.ai_features import generate_flashcards
     operation = await _generation(db, identity, pc, "flashcards", req, idempotency_key)
-    async with usage.guard(db, identity, "flashcards", pc.platform_course_id, topic=req.topic, operation=operation):
+    async with _guard(db, identity, "flashcards", pc.platform_course_id, topic=req.topic, operation=operation):
         try:
             cards = await run_in_threadpool(
                 generate_flashcards,
@@ -1052,7 +1143,7 @@ async def platform_summarise(
 
     from app.agents.ai_features import generate_summary
     operation = await _generation(db, identity, pc, "summary", req, idempotency_key)
-    async with usage.guard(db, identity, "summary", pc.platform_course_id, topic=req.topic, operation=operation):
+    async with _guard(db, identity, "summary", pc.platform_course_id, topic=req.topic, operation=operation):
         try:
             summary, _chunk_count = await run_in_threadpool(
                 generate_summary,
@@ -1167,6 +1258,7 @@ def _quiz_payload(attempt):
             "id": q.id, "position": q.position, "question": q.question,
             "options": [{"id": o["id"], "text": o["text"]} for o in (q.options or [])
                         if isinstance(o, dict) and "id" in o and "text" in o],
+            **({"draft": q.student_answer} if not submitted and q.student_answer else {}),
             **({"correct_answer": q.correct_answer, "explanation": q.explanation,
                 "student_answer": q.student_answer, "is_correct": q.is_correct} if submitted else {}),
         } for q in attempt.questions],
@@ -1177,7 +1269,7 @@ def _deck_payload(deck):
     return {
         "id": deck.id, "title": deck.title, "created_at": deck.created_at,
         "card_count": deck.card_count,
-        "cards": [{"id": c.id, "position": c.position, "front": c.front, "back": c.back}
+        "cards": [{"id": c.id, "position": c.position, "front": c.front, "back": c.back, "reviewed": c.status != "new"}
                   for c in deck.cards],
     }
 
@@ -1188,6 +1280,12 @@ async def saved_chats(course_id: OptionalId = None, user_id: OptionalId = None,
     scope = await _saved_scope(db, identity, course_id, user_id)
     rows = await db.scalars(_owned_chats(identity, *scope).order_by(ChatSession.updated_at.desc(), ChatSession.id))
     return [_chat_metadata(row) for row in rows]
+
+
+def _display_message(m):
+    if m.role == "user" and m.content.startswith("Topic: ") and "\n" in m.content:
+        return m.content.split("\n", 1)[1]
+    return m.content
 
 
 def _chat_metadata(row):
@@ -1201,8 +1299,8 @@ async def saved_chat(record_id: uuid.UUID, course_id: OptionalId = None, user_id
     row = await _record_or_404(db, _owned_chats(identity, *scope).where(ChatSession.id == record_id))
     messages = await db.scalars(select(ChatMessage).where(ChatMessage.session_id == row.id)
                                 .order_by(ChatMessage.created_at, ChatMessage.id))
-    return {**_chat_metadata(row), "messages": [
-        {"id": m.id, "role": m.role, "content": m.content, "sources": m.sources or [],
+    return {**_chat_metadata(row), "topic": (row.session_metadata or {}).get("topic"), "messages": [
+        {"id": m.id, "role": m.role, "content": _display_message(m), "sources": m.sources or [],
          "created_at": m.created_at} for m in messages
     ]}
 
@@ -1237,6 +1335,30 @@ async def quiz_detail(record_id: uuid.UUID, course_id: OptionalId = None, user_i
     query = await _study_records(db, identity, course_id, user_id, QuizAttempt)
     row = await _record_or_404(db, query.where(QuizAttempt.id == record_id).options(selectinload(QuizAttempt.questions)))
     return _quiz_payload(row)
+
+
+class DraftAnswer(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    question_id: uuid.UUID
+    answer: str = Field(strict=True, max_length=500)
+
+
+@router.post("/quiz/{record_id}/draft")
+async def save_answer(record_id: uuid.UUID, req: DraftAnswer, course_id: OptionalId = None,
+                      user_id: OptionalId = None, db: AsyncSession = Depends(get_db),
+                      identity: PlatformIdentity = Depends(get_platform_identity)):
+    query = await _study_records(db, identity, course_id, user_id, QuizAttempt)
+    row = await _record_or_404(db, query.where(QuizAttempt.id == record_id)
+                               .options(selectinload(QuizAttempt.questions)).with_for_update())
+    if row.status != "generated":
+        raise HTTPException(409, "Quiz already submitted")
+    question = next((q for q in row.questions if q.id == req.question_id), None)
+    if question is None or (req.answer and row.question_type != "short_answer" and
+                            not any(isinstance(o, dict) and o.get("id") == req.answer for o in question.options or [])):
+        raise HTTPException(422, "Invalid draft answer")
+    question.student_answer = req.answer or None
+    await db.commit()
+    return {"saved": True}
 
 
 @router.post("/quiz/{record_id}/submit")
@@ -1288,7 +1410,35 @@ async def deck_detail(record_id: uuid.UUID, course_id: OptionalId = None, user_i
                       db: AsyncSession = Depends(get_db), identity: PlatformIdentity = Depends(get_platform_identity)):
     query = await _study_records(db, identity, course_id, user_id, FlashcardDeck)
     row = await _record_or_404(db, query.where(FlashcardDeck.id == record_id).options(selectinload(FlashcardDeck.cards)))
-    return _deck_payload(row)
+    cursor = await db.get(DeckCursor, row.id)
+    return {**_deck_payload(row), "index": cursor.position if cursor else 0}
+
+
+class ReviewCard(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    index: int = Field(ge=0)
+    action: Literal["move", "review", "restart"]
+
+
+@router.post("/flashcards/{record_id}/review")
+async def review_card(record_id: uuid.UUID, req: ReviewCard, course_id: OptionalId = None,
+                      user_id: OptionalId = None, db: AsyncSession = Depends(get_db),
+                      identity: PlatformIdentity = Depends(get_platform_identity)):
+    query = await _study_records(db, identity, course_id, user_id, FlashcardDeck)
+    deck = await _record_or_404(db, query.where(FlashcardDeck.id == record_id)
+                                .options(selectinload(FlashcardDeck.cards)).with_for_update())
+    if req.index >= len(deck.cards):
+        raise HTTPException(422, "Unknown card")
+    if req.action == "restart":
+        for card in deck.cards:
+            card.status = "new"
+        deck.mastered_count = 0
+    elif req.action == "review" and deck.cards[req.index].status == "new":
+        deck.cards[req.index].status = "learning"
+    deck.last_studied_at = datetime.now(timezone.utc)
+    await db.merge(DeckCursor(deck_id=deck.id, position=0 if req.action == "restart" else req.index))
+    await db.commit()
+    return {"saved": True}
 
 
 @router.delete("/flashcards/{record_id}", status_code=204)
