@@ -106,8 +106,8 @@ async def _resolve_section_ranges(req, current_user: User, db: AsyncSession) -> 
     return [ordered[int(i * step)] for i in range(MAX_BALANCED_SECTIONS)]
 
 
-async def _authorize_generation_scope(req, current_user: User, db: AsyncSession) -> None:
-    """Fail closed before invoking any AI provider or retrieval.
+async def _authorize_generation_scope(req, current_user: User, db: AsyncSession) -> uuid.UUID:
+    """Fail closed before invoking any AI provider or retrieval. Returns the authorised module, which retrieval must be scoped to.
 
     Document-specific generation is disabled until the retriever enforces the
     document ID (currently it ignores the ID and searches wider material).
@@ -127,6 +127,7 @@ async def _authorize_generation_scope(req, current_user: User, db: AsyncSession)
     if module_id is None:
         raise HTTPException(status_code=422, detail="A module or week is required")
     await _get_accessible_module(module_id, current_user, db)
+    return module_id
 
 # ═══════════════════════════════════════════════════════════════════════════
 # QUIZ
@@ -149,7 +150,7 @@ async def generate_quiz_endpoint(
             detail="Provide at least one of: module_id, week_id, document_id",
         )
 
-    await _authorize_generation_scope(req, current_user, db)
+    scope_module_id = await _authorize_generation_scope(req, current_user, db)
     chunk_ranges = await _resolve_section_ranges(req, current_user, db)
 
     title = req.title
@@ -160,7 +161,7 @@ async def generate_quiz_endpoint(
     async with metered_generation(current_user.id, "quiz"):
         try:
             questions_data = generate_quiz(
-                module_id=str(req.module_id)   if req.module_id   else None,
+                module_id=str(scope_module_id),
                 week_id=str(req.week_id)       if req.week_id     else None,
                 document_id=str(req.document_id) if req.document_id else None,
                 student_id=str(current_user.id),
@@ -361,13 +362,13 @@ async def generate_flashcards_endpoint(
             detail="Provide at least one of: module_id, week_id, document_id",
         )
 
-    await _authorize_generation_scope(req, current_user, db)
+    scope_module_id = await _authorize_generation_scope(req, current_user, db)
     chunk_ranges = await _resolve_section_ranges(req, current_user, db)
 
     async with metered_generation(current_user.id, "flashcards"):
         try:
             cards_data = generate_flashcards(
-                module_id=str(req.module_id)     if req.module_id   else None,
+                module_id=str(scope_module_id),
                 week_id=str(req.week_id)         if req.week_id     else None,
                 document_id=str(req.document_id) if req.document_id else None,
                 student_id=str(current_user.id),
@@ -544,13 +545,13 @@ async def summarise_endpoint(
             detail="Provide at least one of: module_id, week_id, document_id",
         )
 
-    await _authorize_generation_scope(req, current_user, db)
+    scope_module_id = await _authorize_generation_scope(req, current_user, db)
     chunk_ranges = await _resolve_section_ranges(req, current_user, db)
 
     async with metered_generation(current_user.id, "summary"):
         try:
             content, chunk_count = generate_summary(
-                module_id=str(req.module_id)     if req.module_id   else None,
+                module_id=str(scope_module_id),
                 week_id=str(req.week_id)         if req.week_id     else None,
                 document_id=str(req.document_id) if req.document_id else None,
                 student_id=str(current_user.id),
