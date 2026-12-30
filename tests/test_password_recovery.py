@@ -25,7 +25,7 @@ def test_recovery_token_is_random_and_only_hash_is_stored():
 async def test_request_fails_closed_without_smtp():
     with patch("app.api.auth.recovery_configured", return_value=False):
         with pytest.raises(HTTPException) as exc:
-            await request_password_recovery(RecoveryRequest(email="student@example.com"), None, None)
+            await request_password_recovery(RecoveryRequest(email="student@example.com"), None, None, None)
     assert exc.value.status_code == 503
 
 

@@ -11,10 +11,10 @@ from __future__ import annotations
 import time
 import uuid
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
-from sqlalchemy import select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.dependencies import require_auth
@@ -24,7 +24,7 @@ from app.auth.security import (
     hash_password,
     hash_refresh_token,
     refresh_token_expiry,
-    verify_password,
+    verify_login,
 )
 from app.config import get_settings
 from app.gcse import (
@@ -160,28 +160,51 @@ class RecoveryConfirm(BaseModel):
     new_password: str = Field(min_length=8, max_length=128)
 
 
+RECOVERY_LINKS_PER_HOUR = 3
+
+
+async def _deliver_recovery_email(email: str, full_name: str, raw_token: str) -> None:
+    try:
+        await send_recovery_email(email, full_name, raw_token)
+    except Exception as exc:
+        log.error("recovery_delivery_failed", error_type=type(exc).__name__)
+
+
 @router.post("/password-recovery/request", status_code=202)
 async def request_password_recovery(
     body: RecoveryRequest,
     request: Request,
+    background_tasks: BackgroundTasks,
     db: AsyncSession = Depends(get_db),
 ):
-    """Email a one-time reset link without revealing account existence."""
+    """Email a one-time reset link without revealing account existence, through the answer or through its timing."""
     if not recovery_configured():
         raise HTTPException(status_code=503, detail="Password recovery is temporarily unavailable.")
     ip = request.client.host if request.client else "unknown"
     email = body.email.lower()
-    if not (_throttle(f"recovery-ip:{ip}", 10) and _throttle(f"recovery-email:{email}", 3)):
+    if not (_throttle(f"recovery-ip:{ip}", 10) and _throttle(f"recovery-email:{email}", RECOVERY_LINKS_PER_HOUR)):
         raise HTTPException(status_code=429, detail="Too many attempts. Please try later.")
-    user = (await db.execute(select(User).where(User.email == email, User.is_active == True))).scalar_one_or_none()
+    # The row lock makes concurrent requests for one account count each other's links.
+    user = (await db.execute(
+        select(User).where(User.email == email, User.is_active == True).with_for_update()  # noqa: E712
+    )).scalar_one_or_none()
     if user is not None:
-        raw, digest = new_recovery_token()
-        db.add(PasswordResetToken(user_id=user.id, token_hash=digest, expires_at=recovery_expiry(), used=False))
-        await db.commit()
-        try:
-            await send_recovery_email(user.email, user.full_name, raw)
-        except Exception as exc:
-            log.error("recovery_delivery_failed", error_type=type(exc).__name__)
+        # The in-memory limit above is per worker and resets on restart; this one is shared. Over the limit nothing is
+        # sent, and the answer stays the same.
+        recent = await db.scalar(select(func.count(PasswordResetToken.id)).where(
+            PasswordResetToken.user_id == user.id,
+            PasswordResetToken.created_at > datetime.now(timezone.utc) - timedelta(hours=1),
+        ))
+        if (recent or 0) < RECOVERY_LINKS_PER_HOUR:
+            # Only the newest link works.
+            await db.execute(update(PasswordResetToken).where(
+                PasswordResetToken.user_id == user.id, PasswordResetToken.used == False,  # noqa: E712
+            ).values(used=True))
+            raw, digest = new_recovery_token()
+            db.add(PasswordResetToken(user_id=user.id, token_hash=digest, expires_at=recovery_expiry(), used=False))
+            await db.commit()
+            # Sent after the response, so a registered address does not take longer to answer.
+            background_tasks.add_task(_deliver_recovery_email, user.email, user.full_name, raw)
     return {"message": "If an eligible account exists, a reset link will be sent."}
 
 
@@ -213,8 +236,9 @@ async def confirm_password_recovery(
             PasswordResetToken.used == False,
         ).values(used=True)
     )
-    # Revoke all refresh sessions; already-issued short-lived access JWTs remain
-    # valid until expiry (currently 60 minutes).
+    # Sign out every device: revoke all refresh sessions and any unused mobile-to-web sign-in link. Access JWTs already
+    # issued stay valid until they expire (JWT_ACCESS_TOKEN_EXPIRE_MINUTES).
+    await db.execute(delete(MagicToken).where(MagicToken.user_id == user.id))
     await db.execute(
         RefreshToken.__table__.update().where(RefreshToken.user_id == user.id).values(revoked=True)
     )
@@ -235,7 +259,7 @@ async def login(
     result = await db.execute(select(User).where(User.email == body.email))
     user   = result.scalar_one_or_none()
 
-    if not user or not verify_password(body.password, user.password_hash):
+    if not verify_login(body.password, user.password_hash if user else None) or user is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect email or password",

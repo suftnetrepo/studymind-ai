@@ -7,7 +7,7 @@ INST-03: Admin creates lecturer accounts          POST /api/admin/institutions/{
 INST-04: Bulk import students via CSV             POST /api/admin/institutions/{id}/students/bulk
 INST-05: Student joins via institution code       POST /api/institutions/join
 INST-06: Generate institution join code           POST /api/admin/institutions/{id}/codes
-AUTH-08: Password reset request + confirm         POST /api/auth/password-reset/request|confirm
+AUTH-08: Retired password reset paths (410)       POST /api/auth/password-reset/request|confirm
 """
 from __future__ import annotations
 
@@ -22,11 +22,11 @@ from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.dependencies import require_admin, require_auth
-from app.auth.security import hash_password, hash_refresh_token, generate_refresh_token
+from app.auth.security import hash_password
 from app.db.engine import get_db
 from app.db.models import (
     BulkImportJob, Department, Institution,
-    InstitutionCode, PasswordResetToken, User,
+    InstitutionCode, User,
 )
 from app.db.schemas import (
     AdminUserListResponse,
@@ -36,7 +36,6 @@ from app.db.schemas import (
     InstitutionCodeCreate, InstitutionCodeSchema,
     InstitutionCreate, InstitutionSchema,
     JoinWithCodeRequest,
-    PasswordResetConfirm, PasswordResetRequestBody,
     UserSchema,
 )
 from app.logging_config import get_logger
@@ -237,7 +236,6 @@ async def create_lecturer(
         "lecturer_created",
         lecturer_id=str(lecturer.id),
         institution_id=str(institution_id),
-        temp_password_hint=f"{temp_password[:4]}****",  # log only for dev
     )
     # TODO Sprint 2 Phase 2: send email invite with temp_password
     return lecturer
@@ -545,101 +543,16 @@ async def join_with_code(
 # AUTH-08: Password reset
 # ═══════════════════════════════════════════════════════════════════════════
 
-@router.post("/api/auth/password-reset/request", status_code=202)
-async def request_password_reset(
-    body: PasswordResetRequestBody,
-    db: AsyncSession = Depends(get_db),
-):
-    """
-    AUTH-08: Request a password reset.
-    Always returns 202 — does not reveal whether the email exists (security best practice).
-    In production this sends an email; in MVP the token is returned in the response for testing.
-    """
-    result = await db.execute(select(User).where(User.email == body.email))
-    user   = result.scalar_one_or_none()
+# Superseded by /api/auth/password-recovery/* (app/api/auth.py), which emails a single-use link. These paths answer 410 without
+# reading the request or the database, the same way as /api/auth/forgot-password.
 
-    if not user:
-        # Return 202 regardless — do not reveal user existence
-        return {"message": "If that email exists, a reset link has been sent"}
-
-    # Generate reset token
-    raw_token   = secrets.token_urlsafe(32)
-    token_hash  = hash_refresh_token(raw_token)
-    expires_at  = datetime.now(timezone.utc) + timedelta(hours=1)
-
-    # Invalidate any existing tokens for this user
-    existing_tokens = await db.execute(
-        select(PasswordResetToken).where(
-            PasswordResetToken.user_id == user.id,
-            PasswordResetToken.used == False,
-        )
+@router.post("/api/auth/password-reset/request", status_code=410, deprecated=True)
+@router.post("/api/auth/password-reset/confirm", status_code=410, deprecated=True)
+async def retired_password_reset():
+    raise HTTPException(
+        status_code=410,
+        detail="This password reset method is no longer available. Use the reset link on the Ciquis sign-in page.",
     )
-    for t in existing_tokens.scalars().all():
-        t.used = True
-
-    reset_token = PasswordResetToken(
-        user_id=user.id,
-        token_hash=token_hash,
-        expires_at=expires_at,
-    )
-    db.add(reset_token)
-    await db.commit()
-
-    log.info("password_reset_requested", user_id=str(user.id))
-
-    # TODO production: send email with reset link containing raw_token
-    # For MVP/dev: return token in response body
-    return {
-        "message": "If that email exists, a reset link has been sent",
-        "dev_token": raw_token,  # REMOVE IN PRODUCTION
-    }
-
-
-@router.post("/api/auth/password-reset/confirm", status_code=200)
-async def confirm_password_reset(
-    body: PasswordResetConfirm,
-    db: AsyncSession = Depends(get_db),
-):
-    """AUTH-08: Submit the reset token and new password."""
-    token_hash = hash_refresh_token(body.token)
-
-    result = await db.execute(
-        select(PasswordResetToken).where(
-            PasswordResetToken.token_hash == token_hash,
-            PasswordResetToken.used == False,
-        )
-    )
-    reset_token = result.scalar_one_or_none()
-
-    invalid_exc = HTTPException(
-        status_code=400, detail="Invalid or expired reset token"
-    )
-
-    if not reset_token:
-        raise invalid_exc
-
-    if reset_token.expires_at.replace(tzinfo=timezone.utc) < datetime.now(timezone.utc):
-        reset_token.used = True
-        await db.commit()
-        raise invalid_exc
-
-    # Update password
-    user_result = await db.execute(select(User).where(User.id == reset_token.user_id))
-    user        = user_result.scalar_one_or_none()
-    if not user:
-        raise invalid_exc
-
-    user.password_hash = hash_password(body.new_password)
-    reset_token.used   = True
-
-    # Revoke all refresh tokens (force re-login)
-    tokens = await db.execute(
-        select(type("RefreshToken", (), {"user_id": None}))
-    )
-    await db.commit()
-
-    log.info("password_reset_complete", user_id=str(user.id))
-    return {"message": "Password reset successfully. Please log in with your new password."}
 
 
 # ═══════════════════════════════════════════════════════════════════════════
