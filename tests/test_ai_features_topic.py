@@ -12,7 +12,7 @@ def captured(monkeypatch):
 
     def fake_llm_json(prompt):
         seen["prompts"].append(prompt)
-        return [{"question": "Q", "options": ["a", "b"], "correct_answer": "a", "front": "F", "back": "B"}]
+        return [{"question": "Q", "options": ["One", "Two", "Three", "Four"], "correct_answer": "a", "front": "F", "back": "B"}]
     monkeypatch.setattr(ai_features, "_call_llm_json", fake_llm_json)
 
     class LLM:
