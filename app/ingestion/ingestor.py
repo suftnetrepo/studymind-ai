@@ -69,6 +69,12 @@ def _chunk_text(text: str, filename: str, document_id: str):
     return splitter.get_nodes_from_documents([base_doc])
 
 
+def _labelled(text: str, segment: dict | None) -> str:
+    """Chunk text headed by its chapter and lecture, so a later chunk of a long lecture still says what it is about."""
+    heading = " › ".join(filter(None, (segment["section"], segment["title"]))) if segment else ""
+    return f"{heading}\n{text}" if heading else text
+
+
 class DocumentIngestor:
     """
     Stateless ingestor.
@@ -97,9 +103,11 @@ class DocumentIngestor:
         is_current_semester: bool = True,
         institution_id: str = "",
         lecturer_id: str = "",
+        segments: list[dict] | None = None,
     ) -> dict:
         """
-        Full ingestion flow.
+        Full ingestion flow. `segments` ([{section, title, text}]) splits the content at those boundaries instead of
+        by length alone: no chunk spans two segments, and each chunk names the segment it came from.
 
         Returns:
             {
@@ -117,15 +125,20 @@ class DocumentIngestor:
             if not text.strip():
                 raise ValueError("Extracted text is empty — file may be image-only or corrupt")
 
-            nodes = _chunk_text(text, filename, document_id)
-            try:
-                from app.ingestion.structure import map_chunks
-                sections = map_chunks(found_sections, [(n.start_char_idx, n.end_char_idx) for n in nodes])
-            except Exception:
-                sections = []   # structure is optional; never let it fail an upload
+            if segments:
+                pieces = [(node, seg) for seg in segments for node in _chunk_text(seg["text"], filename, document_id)]
+                nodes, labels, sections = [n for n, _ in pieces], [s for _, s in pieces], []
+            else:
+                nodes = _chunk_text(text, filename, document_id)
+                labels = [None] * len(nodes)
+                try:
+                    from app.ingestion.structure import map_chunks
+                    sections = map_chunks(found_sections, [(n.start_char_idx, n.end_char_idx) for n in nodes])
+                except Exception:
+                    sections = []   # structure is optional; never let it fail an upload
             log.info("chunks_created", count=len(nodes), doc_id=document_id)
 
-            texts_to_embed = [node.get_content() for node in nodes]
+            texts_to_embed = [_labelled(node.get_content(), label) for node, label in zip(nodes, labels)]
             embeddings     = self._embed_model.get_text_embedding_batch(
                 texts_to_embed, show_progress=False
             )
@@ -135,13 +148,17 @@ class DocumentIngestor:
             ts_docs:   list[dict] = []
             db_chunks: list[dict] = []
 
-            for idx, (node, embedding) in enumerate(zip(nodes, embeddings)):
-                chunk_text  = node.get_content()
+            for idx, (node, embedding, label) in enumerate(zip(nodes, embeddings, labels)):
+                chunk_text  = texts_to_embed[idx]
+                topic       = {"section_title": label["section"], "lecture_title": label["title"]} if label else {}
                 ts_id       = f"{document_id}__{idx}"
                 token_count = len(chunk_text.split())
 
                 # DOC-04: Full scoping metadata on every chunk
                 ts_docs.append({
+                    # Not in the collection schema on purpose (a schema change recreates the collection at startup): Typesense
+                    # stores these fields with the chunk, and topics are filtered through document_id + chunk_index.
+                    **topic,
                     "id":                   ts_id,
                     "content":              chunk_text,
                     "embedding":            embedding,
@@ -177,6 +194,7 @@ class DocumentIngestor:
                     "token_count":    token_count,
                     "chunk_metadata": {
                         **node.metadata,
+                        **topic,
                         "module_id":   module_id,
                         "course_code": course_code,
                         "week_number": week_number,

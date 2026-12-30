@@ -305,6 +305,7 @@ class RAGPipeline:
         audience: str | None        = None,
         fallback_top_k: int         = 0,
         chunk_ranges: list[tuple[str, int, int]] | None = None,
+        document_ids: list[str] | None = None,
         topic: str | None           = None,
     ) -> dict:
         """
@@ -336,6 +337,7 @@ class RAGPipeline:
             week_number=week_number,
             chunk_ranges=chunk_ranges,
         )
+        scope.document_ids = document_ids
 
         retriever        = self._make_retriever(scope, top_k or settings.top_k_retrieval)
         query_bundle     = QueryBundle(query_str=f"{topic}: {question}" if topic else question)
