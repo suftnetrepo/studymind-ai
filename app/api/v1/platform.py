@@ -926,8 +926,9 @@ async def platform_chat(
             session.title = " ".join(req.message.split())[:90] or course.course_title[:90]
         if operation:
             operation.recovery.conversation_id = session.id
-        if req.topic:
-            session.session_metadata = {**(session.session_metadata or {}), "topic": req.topic}
+        # Store the scope of the latest turn, including a return to whole-course study.
+        if req.topic or (session.session_metadata or {}).get("topic"):
+            session.session_metadata = {**(session.session_metadata or {}), "topic": req.topic or None}
         db.add(ChatMessage(session_id=session.id, role="user", content=req.message))
         await db.commit()  # save the question (and release locks) before the slow LLM call
 

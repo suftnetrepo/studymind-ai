@@ -753,3 +753,20 @@ def test_preflight_failure_releases_pass(client, db, api_key, courses, ai, monke
         client.post("/api/v1/summarise", headers=headers, json={})
     assert client.get("/api/v1/generations/summary", headers=headers).json()[0]["state"] == "failed"
     assert not ai.calls and db.scalars(select(UsageCounter)).one().used == 0
+
+
+def test_clear_chat_scope_survives_reopen(client, api_key, courses, ai):
+    headers = auth(pass_token(client, api_key, policy=None))
+    session_id = None
+    for topic in ("Algebra: Roots; Powers | Geometry: Angles", None):
+        body = {"message": "Explain", "session_id": session_id}
+        if topic:
+            body["topic"] = topic
+        response = client.post("/api/v1/chat", json=body,
+                               headers={**headers, "Idempotency-Key": str(uuid.uuid4())})
+        assert response.status_code == 200
+        if session_id:
+            assert response.json()["session_id"] == session_id
+        session_id = response.json()["session_id"]
+        saved = client.get("/api/v1/sessions/" + session_id, headers=headers)
+        assert saved.json()["topic"] == topic
