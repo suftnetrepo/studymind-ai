@@ -25,6 +25,10 @@ jobs:
           cache: pip
       - run: pip install -r requirements.txt
 
+      # Hosted runners install packages writable by other accounts, and NLTK refuses to read its data from such folders
+      - name: Make the bundled NLTK data private to this account
+        run: chmod -R go-w "$(python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')/llama_index/core/_static/nltk_cache"
+
       - name: Application import and route registration
         run: python scripts/check_app_startup.py
 
